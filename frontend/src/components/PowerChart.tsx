@@ -5,7 +5,8 @@ import { tooltipProps } from "../chart/tooltip";
 import { useAxisZoom } from "../chart/useAxisZoom";
 import { AXIS_TICK_FONT_SIZE, CHART_MARGIN, X_AXIS_HEIGHT, Y_AXIS_WIDTH } from "../chart/zoom";
 import { AxisScrollbar } from "../chart/AxisScrollbar";
-import { computeYDomain, type YDomainOptions } from "../chart/range";
+import { formatKw, POWER_SERIES, POWER_Y_DOMAIN } from "../chart/power";
+import { computeYDomain } from "../chart/range";
 import { ZoomIconGutter } from "../chart/ZoomIconGutter";
 import type { Period, PowerPoint } from "../types";
 import { formatMilli } from "../chart/format";
@@ -20,14 +21,6 @@ function tooltipItemSorter(item: { dataKey?: unknown }): number {
   return index === -1 ? TOOLTIP_ORDER.length : index;
 }
 
-// kW, not W: household power here is a handful of kW, so "-3000 W" is both
-// harder to read at a glance and long enough to get clipped against the
-// chart's left edge (the minus sign was falling outside the axis's
-// auto-computed width) -- "-3.0 kW" is shorter and reads better.
-export function formatKw(watts: number): string {
-  return formatMilli(watts, "kW", 1);
-}
-
 const formatTooltipValueKw = (watts: number) => formatMilli(watts, "kW", 2);
 
 // Day and week come per minute, longer periods per day (see
@@ -36,20 +29,7 @@ function hasTimeOfDay(period: Period): boolean {
   return period === "day" || period === "week";
 }
 
-// Shared with PowerWidget's compact MiniChart, so the tile and the detail
-// view always use the same colors for min/avg/max.
-export const POWER_SERIES = [
-  { dataKey: "min_w", name: "min", color: "#8884d8" },
-  { dataKey: "avg_w", name: "avg", color: "#82ca9d" },
-  { dataKey: "max_w", name: "max", color: "#ff7300" },
-] as const;
-
 const POWER_KEYS = POWER_SERIES.map((s) => s.dataKey);
-
-// Shared with PowerWidget, so tile and detail view scale the same way. 0 is
-// the import/export boundary; flatSpan (in W) keeps 1-decimal kW tick
-// labels distinct on a flat line.
-export const POWER_Y_DOMAIN: YDomainOptions = { includeZero: true, flatSpan: 1000 };
 
 // Only avg on by default -- min/max mostly add clutter (a brief dip/spike)
 // unless you're specifically looking for the extremes; avg alone already

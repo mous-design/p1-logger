@@ -21,12 +21,13 @@ export function useAxisZoom(domainX: NumRange, domainY: NumRange) {
 
   // A fresh domain (new period/anchor fetch, or the y-domain finishing its
   // first computation) resets to fully zoomed out -- a stale zoom window
-  // from the previous chart shouldn't carry over.
+  // from the previous chart shouldn't carry over. Compared by value: callers
+  // pass a new object on every render, which must not reset the zoom.
   useEffect(() => {
-    setRangeXState(domainX);
+    setRangeXState({ start: domainX.start, end: domainX.end });
   }, [domainX.start, domainX.end]);
   useEffect(() => {
-    setRangeYState(domainY);
+    setRangeYState({ start: domainY.start, end: domainY.end });
   }, [domainY.start, domainY.end]);
 
   function setRangeX(next: NumRange) {

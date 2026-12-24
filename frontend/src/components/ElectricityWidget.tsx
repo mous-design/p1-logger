@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { electricityDeltas } from "../chart/deltas";
 import { MiniChart } from "../chart/MiniChart";
 import { useTodaySeries } from "../hooks/useTodaySeries";
-import { ELECTRICITY_COMBINED_SERIES, ELECTRICITY_Y_DOMAIN, formatKwh } from "./ElectricityChart";
+import { ELECTRICITY_COMBINED_SERIES, ELECTRICITY_Y_DOMAIN, formatKwh } from "../chart/electricity";
 import { WidgetTile } from "./WidgetTile";
 
 export function ElectricityWidget({ onOpen }: { onOpen: () => void }) {

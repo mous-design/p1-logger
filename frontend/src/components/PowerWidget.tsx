@@ -1,6 +1,6 @@
 import { MiniChart } from "../chart/MiniChart";
 import { useTodaySeries } from "../hooks/useTodaySeries";
-import { formatKw, POWER_SERIES, POWER_Y_DOMAIN } from "./PowerChart";
+import { formatKw, POWER_SERIES, POWER_Y_DOMAIN } from "../chart/power";
 import { WidgetTile } from "./WidgetTile";
 
 // Just avg, matching the detail view's own default-visible series -- a

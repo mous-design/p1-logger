@@ -98,6 +98,7 @@ More detail:
 ./run <file>                  # run p1-logger against a file or a serial device path
 ./run build-frontend           # fetch the dashboard fonts if missing, npm install + build
 ./run npm <args...>            # run npm inside frontend/ (e.g. ./run npm audit)
+./run check                    # formatting, clippy, tests, frontend types and lint
 ./run build-dev                # cargo build (debug, native)
 ./run build-release            # cargo build --release (native)
 ./run build-pi                 # build-frontend, then cross-compile for the Pi

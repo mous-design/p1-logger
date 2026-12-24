@@ -19,7 +19,7 @@ pub fn open_source(path: &Path) -> io::Result<Box<dyn Read>> {
             .stop_bits(serialport::StopBits::One)
             .timeout(Duration::from_secs(10))
             .open()
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            .map_err(io::Error::other)?;
         Ok(Box::new(port))
     } else {
         Ok(Box::new(File::open(path)?))

@@ -1,6 +1,6 @@
 import { formatMilli } from "../chart/format";
 import { useCurrentReadings } from "../hooks/useCurrentReadings";
-import { GAS_COLOR } from "./GasChart";
+import { GAS_COLOR } from "../chart/gas";
 
 const POLL_INTERVAL_MS = 5000;
 

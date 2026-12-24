@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { gasDeltas } from "../chart/deltas";
 import { MiniChart } from "../chart/MiniChart";
 import { useTodaySeries } from "../hooks/useTodaySeries";
-import { formatM3, GAS_SERIES, GAS_Y_DOMAIN } from "./GasChart";
+import { formatM3, GAS_SERIES, GAS_Y_DOMAIN } from "../chart/gas";
 import { WidgetTile } from "./WidgetTile";
 
 export function GasWidget({ onOpen }: { onOpen: () => void }) {
