@@ -106,6 +106,10 @@ More detail:
 ./run deploy                   # build-pi, then scp all three binaries + the systemd
                                #   units + the cron.d template to the Pi
 ./run view-log <type> [-f]     # journalctl on the Pi: p1-logger, p1-web or p1-aggregate
+./run pi-sql <query> [<day>]   # read-only SQL on the Pi: the aggregates, or the raw
+                               #   day-file of <day> (UTC, YYYY-MM-DD)
+./run screenshots              # retake the images above from simulated data
+                               #   (macOS, needs Google Chrome)
 ```
 
 `p1-web` embeds `frontend/dist` at compile time, so the frontend has to be

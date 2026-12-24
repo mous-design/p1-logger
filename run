@@ -34,6 +34,12 @@ Usage:
                         Show recent logs from $PI_HOST via journalctl.
                         <type> is one of: p1-logger, p1-web, p1-aggregate
                         -f follows (like tail -f), Ctrl-C to stop.
+  ./run pi-sql <query> [<day>]
+                        Run a read-only SQL query on $PI_HOST: on
+                        aggregates.sqlite3, or on the raw day-file of <day>
+                        (UTC, YYYY-MM-DD), archived or not.
+  ./run screenshots     retake the README images in docs/ from a simulated
+                        sunny day (macOS, needs Google Chrome)
   ./run help            Show this usage
 EOF
 }
@@ -192,6 +198,46 @@ EOF
                 exit 1
                 ;;
         esac
+        ;;
+    screenshots)
+        "$0" build-frontend
+        cargo build --bins
+        node tools/screenshots.mjs
+        ;;
+    pi-sql)
+        if [ -z "$PI_HOST" ] || [ -z "$PI_USER" ]; then
+            echo "error: PI_HOST and PI_USER must be set in .env" >&2
+            exit 1
+        fi
+        query="${1:-}"
+        day="${2:-}"
+        if [ -z "$query" ] || [ $# -gt 2 ]; then
+            echo "usage: ./run pi-sql <query> [<day>]" >&2
+            exit 1
+        fi
+        data_dir="/home/$PI_USER/p1-data"
+        db="$data_dir/aggregates.sqlite3"
+        archived=
+        if [ -n "$day" ]; then
+            if [[ ! "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+                echo "error: <day> must be YYYY-MM-DD, got '$day'" >&2
+                exit 1
+            fi
+            db="$data_dir/$day.sqlite3"
+            archived="$data_dir/processed/$day.sqlite3"
+        fi
+        # The query goes over stdin, so the remote shell never parses it.
+        # -safe also blocks sqlite3's own dot-commands that run programs or
+        # write files, which -readonly doesn't cover. An archived file opens
+        # as immutable: a plain read-only open of a WAL database can leave
+        # -shm/-wal files behind in processed/.
+        ssh -T "$PI_HOST" "
+            if [ -f '$db' ]; then db='$db'
+            elif [ -n '$archived' ] && [ -f '$archived' ]; then db='file:$archived?immutable=1'
+            else echo 'error: no such database on the Pi' >&2; exit 1
+            fi
+            sqlite3 -readonly -safe -header -column \"\$db\"
+        " <<< "$query"
         ;;
     # No known action: the "action" is really p1-logger's <file> argument,
     # so it goes back in front of whatever followed it.
