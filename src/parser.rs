@@ -232,12 +232,10 @@ fn parse_scaled_int(numeric: &str) -> Result<i64, ParseError> {
 mod tests {
     use super::*;
 
-    /// Same fields as the sample telegram in CLAUDE.md, minus the inline
-    /// `# ...` comments (those are documentation annotations, not part of
-    /// a real telegram) and with the CRLF line endings the meter actually
-    /// sends. The CRC below was computed independently (CRC16/ARC over
-    /// `/`..`!` inclusive) rather than copied from the doc, which uses an
-    /// illustrative, not byte-exact, checksum.
+    /// Same fields as the example telegram in docs/dsmr5.md, with other
+    /// values and with the CRLF line endings the meter actually sends. The
+    /// CRC below was computed independently (CRC16/ARC over `/`..`!`
+    /// inclusive).
     fn sample_telegram() -> String {
         let lines = [
             "/ISK5\\2M550T-1013",

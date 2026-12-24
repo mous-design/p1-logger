@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { usageLineProps } from "./usageLine";
 import { computeYDomain, type YDomainOptions } from "./range";
 import { computeValueTicks } from "./ticks";
 
@@ -20,6 +21,10 @@ interface MiniChartProps<T> {
    * and detail view scale the same way; `includeZero` also draws the solid
    * zero line. Omitted: Recharts' own auto-domain. */
   yDomain?: YDomainOptions;
+  /** Per-bucket usage: dots joined by a thin straight line (see
+   * chart/usageLine.ts). Default is a smooth line, for instantaneous
+   * readings like power. */
+  usage?: boolean;
 }
 
 const MINI_TICK_FONT_SIZE = 9;
@@ -32,7 +37,7 @@ function formatTimeTick(t: number): string {
  * handful of ticks for orientation, but none of the detail view's zoom,
  * legend, or tooltip. Always "today" in practice (every widget fixes its
  * own period), so the x-axis ticks stay time-only. */
-export function MiniChart<T extends { t: number }>({ points, series, height = 260, formatY, yDomain }: MiniChartProps<T>) {
+export function MiniChart<T extends { t: number }>({ points, series, height = 260, formatY, yDomain, usage = false }: MiniChartProps<T>) {
   // Same domain + tick helpers as the detail view, so 0 is both in view and
   // a tick -- Recharts' own auto-domain can't be told to include 0 while
   // still rounding its ticks to nice values (a function domain gets
@@ -65,11 +70,8 @@ export function MiniChart<T extends { t: number }>({ points, series, height = 26
         {series.map((s) => (
           <Line
             key={s.dataKey}
-            type="monotone"
             dataKey={s.dataKey}
-            stroke={s.color}
-            strokeWidth={1.5}
-            dot={false}
+            {...(usage ? usageLineProps(s.color) : { type: "monotone", stroke: s.color, strokeWidth: 1.5, dot: false })}
             isAnimationActive={false}
           />
         ))}

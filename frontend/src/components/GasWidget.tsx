@@ -11,7 +11,7 @@ export function GasWidget({ onOpen }: { onOpen: () => void }) {
 
   return (
     <WidgetTile title="Gasverbruik" onOpen={onOpen} loading={loading} error={error}>
-      {data?.metric === "gas" && <MiniChart points={deltaPoints} series={GAS_SERIES} height={280} formatY={formatM3} yDomain={GAS_Y_DOMAIN} />}
+      {data?.metric === "gas" && <MiniChart points={deltaPoints} series={GAS_SERIES} height={280} formatY={formatM3} yDomain={GAS_Y_DOMAIN} usage />}
     </WidgetTile>
   );
 }

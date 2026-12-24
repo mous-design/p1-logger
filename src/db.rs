@@ -106,6 +106,39 @@ pub fn parse_day_file_name(path: &Path) -> Option<i64> {
     Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp())
 }
 
+/// Completes a late day-file with the readings of the same day's archive, so
+/// that it can replace that archive without losing anything. Returns how many
+/// readings the archive didn't have yet.
+///
+/// Late readings identical to an archived one are dropped first. That makes a
+/// rerun after a crash harmless, and a replayed capture doesn't double the
+/// day. The archive's own repeats (a gas capture is in every telegram until
+/// the next one) all stay.
+pub fn merge_archive_into(late: &mut Connection, archive: &Path) -> rusqlite::Result<i64> {
+    let archive_name = archive.to_str().ok_or_else(|| rusqlite::Error::InvalidPath(archive.to_path_buf()))?;
+    late.execute("ATTACH DATABASE ?1 AS archive", [archive_name])?;
+
+    let tx = late.transaction()?;
+    tx.execute(
+        "DELETE FROM main.readings AS late WHERE EXISTS (
+            SELECT 1 FROM archive.readings AS archived
+            WHERE archived.type = late.type AND archived.timestamp = late.timestamp AND archived.value = late.value
+        )",
+        [],
+    )?;
+    let new_readings = tx.query_row("SELECT COUNT(*) FROM main.readings", [], |row| row.get(0))?;
+    // In the archive's own order: for a doubled second, the last reading counts.
+    tx.execute(
+        "INSERT INTO main.readings (type, timestamp, value)
+         SELECT type, timestamp, value FROM archive.readings ORDER BY rowid",
+        [],
+    )?;
+    tx.commit()?;
+
+    late.execute("DETACH DATABASE archive", [])?;
+    Ok(new_readings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

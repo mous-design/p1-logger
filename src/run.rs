@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 
 /// `std::sync::mpsc` has no `len()`, so the backlog is tracked by hand:
-/// +1 right before a successful send, -1 once the writer thread has
+/// +1 right before a send (undone if it fails), -1 once the writer thread has
 /// finished a telegram. Only used to warn if the writer can't keep up
 /// (e.g. a struggling SD card) -- Relaxed is fine, this is a monitoring
 /// counter, not something anything is synchronized on.
@@ -56,9 +56,13 @@ pub fn run(
                             eprintln!("{}\t{}\t{}", record.timestamp, record.kind, record.value);
                         }
                     }
+                    // Counted before the send: the writer may finish, and
+                    // subtract, before `send` even returns.
+                    let queued = backlog.fetch_add(1, Ordering::Relaxed) + 1;
                     if tx.send(telegram).is_err() {
+                        backlog.fetch_sub(1, Ordering::Relaxed);
                         log::error!("writer thread has stopped; dropping telegram");
-                    } else if backlog.fetch_add(1, Ordering::Relaxed) + 1 == BACKLOG_WARN_THRESHOLD {
+                    } else if queued == BACKLOG_WARN_THRESHOLD {
                         log::warn!("telegram backlog reached {BACKLOG_WARN_THRESHOLD}; writer may be falling behind");
                     }
                 }
@@ -82,7 +86,7 @@ pub fn run(
                 }
             }
             TelegramEvent::HeaderLost { lines } => {
-                log::warn!("telegram header lost: {} lines still parsed via footer", lines.len());
+                log::warn!("telegram header lost: abandoned {} lines, their CRC can't be checked without it", lines.len());
                 if let Some(dir) = &bad_telegram_dir {
                     dump_bad_telegram(dir, "HeaderLost", &lines.concat());
                 }

@@ -1,6 +1,8 @@
 use chrono::{Datelike, NaiveDate};
+use p1_logger::aggregate::METER_BUCKET_SECONDS;
 
 const SECONDS_PER_DAY: i64 = 86_400;
+const SECONDS_PER_HOUR: i64 = 3_600;
 
 /// Real-world UTC offsets run from -12:00 to +14:00; anything outside that
 /// is a malformed request, not a timezone.
@@ -19,6 +21,24 @@ pub enum Period {
 pub enum Resolution {
     Minute,
     Day,
+}
+
+/// Bucket size for the cumulative meter registers (electricity, gas).
+/// Separate from `Resolution`: the meter tables are stored per 5 minutes
+/// only, and hourly is derived from those at query time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MeterResolution {
+    FiveMinutes,
+    Hour,
+}
+
+impl MeterResolution {
+    pub fn seconds(self) -> i64 {
+        match self {
+            MeterResolution::FiveMinutes => METER_BUCKET_SECONDS,
+            MeterResolution::Hour => SECONDS_PER_HOUR,
+        }
+    }
 }
 
 impl Period {
@@ -45,12 +65,21 @@ impl Period {
 
     /// `day`/`week` need per-minute detail to be worth looking at; `month`
     /// and up would be thousands to tens of thousands of minute-points for
-    /// a line chart, so they use the daily aggregate instead (see CLAUDE.md
-    /// -- the day/month resolution choice this project already settled on).
+    /// a line chart, so they use the daily aggregate instead (see
+    /// docs/adr/0005).
     pub fn resolution(self) -> Resolution {
         match self {
             Period::Day | Period::Week => Resolution::Minute,
             Period::Month | Period::Year | Period::FiveYear => Resolution::Day,
+        }
+    }
+
+    /// 5-minute detail only for a single day (288 buckets); from a week up
+    /// that would be thousands of points, so those stay hourly.
+    pub fn meter_resolution(self) -> MeterResolution {
+        match self {
+            Period::Day => MeterResolution::FiveMinutes,
+            Period::Week | Period::Month | Period::Year | Period::FiveYear => MeterResolution::Hour,
         }
     }
 }

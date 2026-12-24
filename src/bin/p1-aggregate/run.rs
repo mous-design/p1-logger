@@ -1,4 +1,4 @@
-use p1_logger::{aggregate, db};
+use p1_logger::{aggregate, db, migration};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -7,8 +7,9 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Scans `data_dir` for day-files, computes and writes each completed day's
 /// aggregates into `aggregates_conn`, archives what it can into
-/// `processed/`, and (if `retention_days` is set) prunes archived day-files
-/// past the retention window.
+/// `processed/`, upgrades history left by an older release, and (if
+/// `retention_days` is set) prunes archived day-files past the retention
+/// window.
 pub fn run(data_dir: PathBuf, retention_days: Option<u32>, mut aggregates_conn: Connection) -> ExitCode {
     let today_start = current_utc_day_start();
     let processed_dir = data_dir.join("processed");
@@ -27,6 +28,11 @@ pub fn run(data_dir: PathBuf, retention_days: Option<u32>, mut aggregates_conn: 
         }
     }
 
+    // Before pruning: it still uses the archived day-files.
+    if let Err(err) = migration::move_hourly_meter_tables(&mut aggregates_conn, &processed_dir) {
+        log::error!("failed to upgrade the old hourly tables: {err}");
+    }
+
     if let Some(retention_days) = retention_days {
         let cutoff_start = today_start - retention_days as i64 * SECONDS_PER_DAY;
         prune_old_archives(&processed_dir, cutoff_start);
@@ -36,7 +42,7 @@ pub fn run(data_dir: PathBuf, retention_days: Option<u32>, mut aggregates_conn: 
 }
 
 /// Deletes archived raw day-files older than the retention window. The raw
-/// per-second data is ~56MB/day (see CLAUDE.md) -- fine for a while, but not
+/// per-second data is ~56MB/day (see docs/adr/0002) -- fine for a while, but not
 /// forever on a Pi's SD card, so this is opt-in via `--retention-days`
 /// rather than an unconditional default. Only ever touches `processed/`:
 /// today's still-growing file, and any not-yet-archived backlog, are never
@@ -73,6 +79,11 @@ fn prune_old_archives(processed_dir: &Path, cutoff_start: i64) {
 /// unless it's still today's (still being written by the logger). Returns
 /// whether it was archived.
 ///
+/// A completed day can already have an archive, if a telegram for it was
+/// stored after it was archived. The day-file then holds only those late
+/// readings, so it first takes over the archive's: both the aggregates and
+/// the rename below replace what was there for the whole day.
+///
 /// Today's file gets recomputed and rewritten every hour, so its anomaly
 /// warnings are suppressed (`quiet`) until the one run where it's no longer
 /// today -- that final, pre-archive computation is the only one where every
@@ -94,7 +105,12 @@ fn process_day(
     // exactly that. A read-only connection can't checkpoint: it would leave
     // -wal/-shm behind in the data-dir, and archive a file missing whatever
     // that -wal still held.
-    let raw_conn = Connection::open(path)?;
+    let mut raw_conn = Connection::open(path)?;
+    let archive_path = processed_dir.join(path.file_name().ok_or("day-file path has no filename")?);
+    if !is_today && archive_path.try_exists()? {
+        let new_readings = db::merge_archive_into(&mut raw_conn, &archive_path)?;
+        log::warn!("{} was already archived; merged {new_readings} late readings into it", path.display());
+    }
     let data = aggregate::compute_day(&raw_conn, is_today)?;
     drop(raw_conn);
 
@@ -103,8 +119,7 @@ fn process_day(
     if is_today {
         return Ok(false);
     }
-    let file_name = path.file_name().ok_or("day-file path has no filename")?;
-    std::fs::rename(path, processed_dir.join(file_name))?;
+    std::fs::rename(path, archive_path)?;
     Ok(true)
 }
 

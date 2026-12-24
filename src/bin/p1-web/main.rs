@@ -1,6 +1,6 @@
 /// This is the binary that serves the React dashboard (embedded at compile
 /// time, see `assets.rs`) and a JSON API reading `aggregates.sqlite3`
-/// (read-only -- `p1-aggregate` is the only writer, see CLAUDE.md).
+/// (read-only -- `p1-aggregate` is the only writer, see docs/adr/0001).
 mod api;
 mod args;
 mod assets;

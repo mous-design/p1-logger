@@ -7,7 +7,7 @@ crash-safe writes (WAL), a read loop that never blocks on disk I/O, and
 graceful handling of the line noise a real P1 cable might pick up.
 
 A second binary, `p1-aggregate`, runs hourly via cron: it turns the raw
-per-second readings into per-minute/per-day power aggregates and hourly
+per-second readings into per-minute/per-day power aggregates and 5-minute
 meter-reading snapshots (`data/aggregates.sqlite3`), then archives the raw
 day-files it's fully processed.
 
@@ -55,11 +55,9 @@ project is the minimal end of that spectrum:
   device, or reads it as a plain file otherwise. Lets the exact same binary
   run against real hardware or a captured telegram file for testing.
 - `src/args.rs` — CLI argument parsing for `p1-logger`.
-- `src/aggregate.rs` — the aggregation math (bucketing min/avg/max, hourly
+- `src/aggregate.rs` — the aggregation math (bucketing min/avg/max, 5-minute
   meter-reading snapshots) and the `power_1min`/`power_1day`/
-  `meter_electricity`/`meter_gas` schema in `aggregates.sqlite3`, including
-  its migrations (columns added after a database was first created get
-  their own `ALTER TABLE`). Pure, DB-independent functions where possible,
+  `meter_electricity_5min`/`meter_gas_5min` schema in `aggregates.sqlite3`. Pure, DB-independent functions where possible,
   so the bucketing logic is unit tested without touching SQLite at all.
 - `src/lib.rs` — re-exports the modules above so all binaries can share
   them.
@@ -84,6 +82,15 @@ project is the minimal end of that spectrum:
 - `frontend/` — the dashboard: React + TypeScript + Vite + SCSS, charts via
   Recharts. Built into `frontend/dist`, which `p1-web` embeds via
   `rust-embed`; `build.rs` warns at build time when that's missing.
+
+More detail:
+
+- [GLOSSARY.md](GLOSSARY.md) — the terms used in the code and docs
+- [docs/dsmr5.md](docs/dsmr5.md) — the telegram format and quirks seen on a
+  real meter
+- [docs/aggregation.md](docs/aggregation.md) — the aggregate tables and how
+  they're filled
+- [docs/adr/](docs/adr/) — architecture decisions and the reasons for them
 
 ## Building and running
 
@@ -199,14 +206,17 @@ grid, each with its price, plus gas. See
 Prices are € per kWh and per m³. Each entry is a contract period with
 inclusive `from`/`until` days in the viewer's local calendar: the first has
 no `from`, the last no `until`, and each `from` is exactly the day after the
-previous `until` — so every hour has exactly one price. Anything else (a
+previous `until` — so every moment has exactly one price. Anything else (a
 gap, an overlap, a typo'd key) is a startup error rather than a silently
-wrong amount. Every hour is priced at the tariff of its own day, so periods
-spanning a contract change still add up correctly. Leave out `tariffs` (or
-use `{}`) for no prices; fixed costs (standing charges, grid fees, tax
+wrong amount. Every bucket (5 minutes in the day view, an hour in longer
+ones) is priced at the tariff of its own day, so periods spanning a contract
+change still add up correctly. Leave out `tariffs` (or use `{}`) for no
+prices; fixed costs (standing charges, grid fees, tax
 credit) are deliberately not part of it.
 
 ## Hardware: reading the P1 port
+
+Built and tested on a Raspberry Pi 3 Model B.
 
 ### Wiring
 
@@ -250,10 +260,11 @@ two independent decisions, not a symmetric choice.
 - The BS170's gate threshold voltage (Vgs(th)) varies per part, typically
   0.8–3V. With the gate pulled to only 3.3V, the "on" drive sits close to
   that threshold — not much margin, so a brief noise dip near the switching
-  point could cause a false transition. Pulling the gate to 5V instead gives
-  a lot more overdrive above the threshold, so the switch snaps decisively
-  instead of lingering near the edge. The BS170's gate is rated for roughly
-  ±20V, so 5V here is well within spec.
+  point could cause a false transition. An earlier version of this circuit
+  did use 3.3V here and proved unreliable in practice. Pulling the gate to
+  5V instead gives a lot more overdrive above the threshold, so the switch
+  snaps decisively instead of lingering near the edge. The BS170's gate is
+  rated for roughly ±20V, so 5V here is well within spec.
 - The drain pull-up **must** stay on 3.3V, because the drain connects
   directly to GPIO15. Raspberry Pi GPIO pins are **not 5V-tolerant** — 5V on
   that side risks damaging the Pi.
@@ -346,6 +357,23 @@ The `p1-web` unit always passes `--config ~/p1-web.json`. On first deploy
 `./run deploy` seeds that file as `{}` (no prices) so the dashboard works
 out of the box; it never overwrites it after that. Add your tariffs there
 and restart `p1-web`. The dashboard is then at `http://<pi>:8080/`.
+
+## Upgrading
+
+### To 0.3.0
+
+Electricity and gas are now stored per five minutes instead of per hour. The
+first `p1-aggregate` run (hourly, via cron) upgrades the existing history by
+itself; until then the electricity and gas charts can't be shown. That run can
+take a while, because it reads every archived day-file again.
+
+- Days whose raw day-file is still in `processed/` get full five-minute detail.
+- Days whose day-file is already pruned keep one value per hour.
+- Hours recorded with 0.1.0 have no separate import and export registers. If
+  their day-file is gone too, `p1-aggregate` estimates them from the net usage
+  and logs a warning. The net values are exact, but an hour with both import
+  and export only counts the difference, so the costs of those days are an
+  approximation.
 
 ## License
 

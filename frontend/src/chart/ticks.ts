@@ -123,11 +123,15 @@ export function computeValueTicks(visibleStart: number, visibleEnd: number, targ
   return ticks;
 }
 
-// The tooltip label reuses the same time-only format as the axis ticks --
-// the header above the chart already carries the date, so repeating it on
-// every hover would just be clutter. Recharts' labelFormatter type is
-// looser than tickFormatter's (it can receive any ReactNode), even though
-// `t` here is always our own numeric data.
-export function formatTooltipLabel(period: Period, t: ReactNode): string {
-  return typeof t === "number" ? formatTick(period, t) : String(t);
+// The tooltip label reuses the axis tick format. In the day view that's
+// the time alone -- the header above the chart already carries the date,
+// so repeating it on every hover would just be clutter. Above a day the
+// tick is a date, so `withTime` appends the time for points finer than a
+// day (e.g. hourly usage in the week view). Recharts' labelFormatter type
+// is looser than tickFormatter's (it can receive any ReactNode), even
+// though `t` here is always our own numeric data.
+export function formatTooltipLabel(period: Period, t: ReactNode, withTime = false): string {
+  if (typeof t !== "number") return String(t);
+  const tick = formatTick(period, t);
+  return withTime && period !== "day" ? `${tick} ${formatTick("day", t)}` : tick;
 }

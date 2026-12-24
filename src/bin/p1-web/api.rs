@@ -20,12 +20,11 @@ struct ElectricityPoint {
     t: i64,
     net_t1_wh: i64,
     net_t2_wh: i64,
-    /// Raw register readings, `null` until that hour's day has been
-    /// (re-)aggregated with them -- see `ElectricityMeterBucket`.
-    import_t1_wh: Option<i64>,
-    export_t1_wh: Option<i64>,
-    import_t2_wh: Option<i64>,
-    export_t2_wh: Option<i64>,
+    /// Raw register readings at the end of the bucket.
+    import_t1_wh: i64,
+    export_t1_wh: i64,
+    import_t2_wh: i64,
+    export_t2_wh: i64,
 }
 
 #[derive(Serialize)]
@@ -118,13 +117,16 @@ fn handle_series(aggregates_path: &Path, metric: &str, query: &str) -> Response<
             series_response("power", period, start, end, result.map(|buckets| (None, buckets.into_iter().map(power_point).collect())))
         }
         ("electricity", Ok((period, start, end))) => {
-            let result = queries::electricity(aggregates_path, start, end);
+            let resolution = period.meter_resolution();
+            let result = queries::electricity(aggregates_path, resolution, start, end);
             let result = result.map(|s| (s.baseline.map(electricity_point), s.buckets.into_iter().map(electricity_point).collect()));
             series_response("electricity", period, start, end, result)
         }
         ("gas", Ok((period, start, end))) => {
-            let result = queries::gas(aggregates_path, start, end);
-            series_response("gas", period, start, end, result.map(|s| (s.baseline.map(gas_point), s.buckets.into_iter().map(gas_point).collect())))
+            let resolution = period.meter_resolution();
+            let result = queries::gas(aggregates_path, resolution, start, end);
+            let result = result.map(|s| (s.baseline.map(gas_point), s.buckets.into_iter().map(gas_point).collect()));
+            series_response("gas", period, start, end, result)
         }
         ("power" | "electricity" | "gas", Err(err)) => error_response(400, err),
         _ => error_response(404, "not found"),
@@ -141,7 +143,9 @@ fn series_response<P: Serialize>(
     result: rusqlite::Result<(Option<P>, Vec<P>)>,
 ) -> Response<Cursor<Vec<u8>>> {
     match result {
-        Ok((baseline, points)) => json_response(SeriesResponse { metric, period: period.as_str(), start, end, baseline, points }),
+        Ok((baseline, points)) => {
+            json_response(SeriesResponse { metric, period: period.as_str(), start, end, baseline, points })
+        }
         Err(err) => {
             log::error!("{metric} query failed: {err}");
             error_response(500, "query failed")

@@ -27,35 +27,31 @@ const REGISTER_PRICES = [
   ["export_t2_wh", "export_t2"],
 ] as const;
 
-/** € per register over a period -- null when any hour lacks a reading (see
- * ElectricityTotals), rather than a total that's silently too low. */
+/** € per register over a period. */
 export interface ElectricityCosts {
-  importT1Eur: number | null;
-  exportT1Eur: number | null;
-  importT2Eur: number | null;
-  exportT2Eur: number | null;
+  importT1Eur: number;
+  exportT1Eur: number;
+  importT2Eur: number;
+  exportT2Eur: number;
 }
 
-// Priced hour by hour, not as one period total x one price: a period can
-// span a tariff change, and each hour has to count at the price that held
-// on its own day. Hour i's usage is its reading minus the one before it --
-// the baseline for the first hour, exactly like electricityTotals, so the
-// kWh and the € always cover the same hours.
+// Priced bucket by bucket, not as one period total x one price: a period
+// can span a tariff change, and each bucket has to count at the price that
+// held on its own day. Bucket i's usage is its reading minus the one before
+// it -- the baseline for the first bucket, exactly like electricityTotals,
+// so the kWh and the € always cover the same buckets.
 export function electricityCosts(
   points: ElectricityPoint[],
   baseline: ElectricityPoint | undefined,
   tariffs: TariffPeriod[],
 ): ElectricityCosts {
-  const eur: Record<RegisterKey, number | null> = { import_t1_wh: 0, export_t1_wh: 0, import_t2_wh: 0, export_t2_wh: 0 };
+  const eur: Record<RegisterKey, number> = { import_t1_wh: 0, export_t1_wh: 0, import_t2_wh: 0, export_t2_wh: 0 };
   points.forEach((p, i) => {
     const prev = i === 0 ? baseline : points[i - 1];
     if (!prev) return;
     const prices = tariffAt(tariffs, p.t).electricity;
     for (const [key, price] of REGISTER_PRICES) {
-      const sum = eur[key];
-      const from = prev[key];
-      const to = p[key];
-      eur[key] = sum === null || from === null || to === null ? null : sum + ((to - from) / 1000) * prices[price];
+      eur[key] += ((p[key] - prev[key]) / 1000) * prices[price];
     }
   });
   return {
@@ -66,8 +62,7 @@ export function electricityCosts(
   };
 }
 
-// Same hour-by-hour pricing as electricityCosts. The gas register is never
-// null, so this always has a value.
+// Same bucket-by-bucket pricing as electricityCosts.
 export function gasCost(points: GasPoint[], baseline: GasPoint | undefined, tariffs: TariffPeriod[]): number {
   let eur = 0;
   points.forEach((p, i) => {

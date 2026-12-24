@@ -15,7 +15,7 @@ const TELEGRAM_A_TS: i64 = 1_767_603_600;
 const TELEGRAM_B_TS: i64 = 1_767_603_610;
 // The gas line's own timestamp (0-1:24.2.1) is deliberately a minute
 // earlier than either telegram's, matching the real quirk documented in
-// CLAUDE.md: the gas reading carries its own stamp, not the telegram's.
+// docs/dsmr5.md: the gas reading carries its own stamp, not the telegram's.
 const GAS_TS: i64 = 1_767_603_540;
 
 fn fresh_temp_dir(label: &str) -> PathBuf {
@@ -63,6 +63,27 @@ fn reads_a_multi_telegram_file_and_writes_every_record() {
 
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM readings", [], |row| row.get(0)).unwrap();
     assert_eq!(total, 26, "13 records/telegram (per parser.rs) * 2 telegrams");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A telegram without readings leaves the writer thread nothing to store, so
+/// it often finishes before the reader has moved on. The backlog counter must
+/// not drop below zero then: the debug build tests run on panics on that.
+#[test]
+fn survives_a_writer_that_is_faster_than_the_reader() {
+    const TIMESTAMP_ONLY_TELEGRAM: &str = "/ISK5\\2M550T-1013\r\n\r\n0-0:1.0.0(260105100000W)\r\n!2505\r\n";
+    let dir = fresh_temp_dir("fast-writer");
+    let capture = dir.join("capture.txt");
+    std::fs::write(&capture, TIMESTAMP_ONLY_TELEGRAM.repeat(20_000)).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_p1-logger"))
+        .args([capture.to_str().unwrap(), "--data-dir", dir.to_str().unwrap()])
+        .output()
+        .expect("failed to spawn p1-logger binary");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(!stderr.contains("skipping bad telegram"), "the capture must consist of valid telegrams, got: {stderr}");
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

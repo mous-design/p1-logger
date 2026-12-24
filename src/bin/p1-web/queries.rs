@@ -1,18 +1,18 @@
-use crate::period::Resolution;
+use crate::period::{MeterResolution, Resolution};
 use p1_logger::aggregate::{ElectricityMeterBucket, GasMeterBucket, PowerBucket};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde::Serialize;
 use std::path::Path;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3600;
 
-/// A cumulative meter register's hourly buckets for `[start, end)`, plus the
-/// bucket of the hour just before `start`. Each bucket holds the register's
-/// last reading *within* its hour, so that one's value is the register at
-/// `start` itself -- the only correct baseline for "usage within this
-/// range". Diffing against the range's own first bucket instead would
-/// silently drop the first hour's usage. `None` if that hour has no data
+/// A cumulative meter register's buckets for `[start, end)`, plus the
+/// register at `start` itself: the last 5-minute bucket before `start`. Each
+/// bucket holds the register's last reading *within* it, so that one's value
+/// is the only correct baseline for "usage within this range". Diffing
+/// against the range's own first bucket instead would silently drop the
+/// first bucket's usage. `None` if the hour before `start` has no data
 /// (logger down, or the very start of the recordings).
 pub struct MeterSeries<B> {
     pub baseline: Option<B>,
@@ -53,48 +53,80 @@ pub fn power(path: &Path, resolution: Resolution, start: i64, end: i64) -> rusql
     .collect()
 }
 
-/// `meter_electricity` is hourly-only (no minute/day split like power), so
-/// unlike `power` this doesn't take a `Resolution` -- every `period` queries
-/// the same table over its own `[start, end)` range (plus the baseline hour,
-/// see `MeterSeries`).
-pub fn electricity(path: &Path, start: i64, end: i64) -> rusqlite::Result<MeterSeries<ElectricityMeterBucket>> {
+/// Shared by `electricity` and `gas`, which differ only in table, value
+/// columns and how a row maps to a bucket. `table`/`columns` are this
+/// module's own constants, never input -- the one reason building the SQL by
+/// format! is fine here. `from_row` gets the bucket's start (aligned to
+/// `resolution`) and the row, whose value columns start at index 1.
+fn meter_series<B>(
+    path: &Path,
+    table: &str,
+    columns: &str,
+    resolution: MeterResolution,
+    start: i64,
+    end: i64,
+    from_row: impl Fn(i64, &Row) -> rusqlite::Result<B>,
+) -> rusqlite::Result<MeterSeries<B>> {
     let Some(conn) = open_read_only(path)? else {
         return Ok(MeterSeries { baseline: None, buckets: Vec::new() });
     };
-    let mut stmt = conn.prepare(
-        "SELECT bucket_start, net_t1_wh, net_t2_wh, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh \
-         FROM meter_electricity WHERE bucket_start >= ?1 AND bucket_start < ?2 ORDER BY bucket_start",
-    )?;
-    let mut buckets: Vec<ElectricityMeterBucket> = stmt
-        .query_map((start - SECONDS_PER_HOUR, end), |row| {
-            Ok(ElectricityMeterBucket {
-                bucket_start: row.get(0)?,
-                net_t1_wh: row.get(1)?,
-                net_t2_wh: row.get(2)?,
-                import_t1_wh: row.get(3)?,
-                export_t1_wh: row.get(4)?,
-                import_t2_wh: row.get(5)?,
-                export_t2_wh: row.get(6)?,
-            })
+    let buckets_sql = match resolution {
+        MeterResolution::FiveMinutes => {
+            format!("SELECT bucket_start, {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 ORDER BY bucket_start")
+        }
+        // An hour's register is that of its last 5-minute bucket: with a
+        // single max() in the query, SQLite takes the other (bare) columns
+        // from the row max() picked.
+        MeterResolution::Hour => format!(
+            "SELECT max(bucket_start), {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 \
+             GROUP BY bucket_start / {SECONDS_PER_HOUR} ORDER BY 1"
+        ),
+    };
+    let bucket_seconds = resolution.seconds();
+    let buckets = conn
+        .prepare(&buckets_sql)?
+        .query_map((start, end), |row| {
+            let last_bucket_start: i64 = row.get(0)?;
+            from_row(last_bucket_start.div_euclid(bucket_seconds) * bucket_seconds, row)
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let baseline = buckets.first().is_some_and(|b| b.bucket_start < start).then(|| buckets.remove(0));
+    let baseline = conn
+        .query_row(
+            &format!(
+                "SELECT bucket_start, {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 \
+                 ORDER BY bucket_start DESC LIMIT 1"
+            ),
+            (start - SECONDS_PER_HOUR, start),
+            |row| from_row(row.get(0)?, row),
+        )
+        .optional()?;
     Ok(MeterSeries { baseline, buckets })
 }
 
-/// Same hourly-only shape as `electricity` -- `meter_gas` has no separate
-/// resolution table either.
-pub fn gas(path: &Path, start: i64, end: i64) -> rusqlite::Result<MeterSeries<GasMeterBucket>> {
-    let Some(conn) = open_read_only(path)? else {
-        return Ok(MeterSeries { baseline: None, buckets: Vec::new() });
-    };
-    let mut stmt =
-        conn.prepare("SELECT bucket_start, import_dm3 FROM meter_gas WHERE bucket_start >= ?1 AND bucket_start < ?2 ORDER BY bucket_start")?;
-    let mut buckets: Vec<GasMeterBucket> = stmt
-        .query_map((start - SECONDS_PER_HOUR, end), |row| Ok(GasMeterBucket { bucket_start: row.get(0)?, import_dm3: row.get(1)? }))?
-        .collect::<rusqlite::Result<_>>()?;
-    let baseline = buckets.first().is_some_and(|b| b.bucket_start < start).then(|| buckets.remove(0));
-    Ok(MeterSeries { baseline, buckets })
+pub fn electricity(
+    path: &Path,
+    resolution: MeterResolution,
+    start: i64,
+    end: i64,
+) -> rusqlite::Result<MeterSeries<ElectricityMeterBucket>> {
+    let columns = "net_t1_wh, net_t2_wh, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh";
+    meter_series(path, "meter_electricity_5min", columns, resolution, start, end, |bucket_start, row| {
+        Ok(ElectricityMeterBucket {
+            bucket_start,
+            net_t1_wh: row.get(1)?,
+            net_t2_wh: row.get(2)?,
+            import_t1_wh: row.get(3)?,
+            export_t1_wh: row.get(4)?,
+            import_t2_wh: row.get(5)?,
+            export_t2_wh: row.get(6)?,
+        })
+    })
+}
+
+pub fn gas(path: &Path, resolution: MeterResolution, start: i64, end: i64) -> rusqlite::Result<MeterSeries<GasMeterBucket>> {
+    meter_series(path, "meter_gas_5min", "import_dm3", resolution, start, end, |bucket_start, row| {
+        Ok(GasMeterBucket { bucket_start, import_dm3: row.get(1)? })
+    })
 }
 
 /// Live snapshot for the "Tellerstanden" widget -- reads straight from
@@ -179,4 +211,58 @@ pub fn current(data_dir: &Path) -> rusqlite::Result<CurrentReadings> {
         export_t2_wh: e_export_t2.map(|(_, value)| value),
         gas_dm3: g_import.map(|(_, value)| value),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, fs, process};
+
+    /// An aggregates database (real schema, via p1-aggregate's own opener)
+    /// holding gas buckets 13:00..14:55 of day 0 at 5-minute steps, the
+    /// register counting up by one per bucket.
+    fn gas_db(name: &str) -> std::path::PathBuf {
+        let path = env::temp_dir().join(format!("p1-web-{name}-test-{}.sqlite3", process::id()));
+        let _ = fs::remove_file(&path);
+        let conn = p1_logger::aggregate::open_aggregates_db(&path).unwrap();
+        for i in 0..24 {
+            conn.execute("INSERT INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)", (13 * 3600 + i * 300, 100 + i))
+                .unwrap();
+        }
+        path
+    }
+
+    fn starts_and_values(series: &MeterSeries<GasMeterBucket>) -> Vec<(i64, i64)> {
+        series.buckets.iter().map(|b| (b.bucket_start, b.import_dm3)).collect()
+    }
+
+    #[test]
+    fn hourly_takes_each_hours_last_five_minute_bucket() {
+        let path = gas_db("hourly");
+        let series = gas(&path, MeterResolution::Hour, 13 * 3600, 15 * 3600).unwrap();
+        assert_eq!(starts_and_values(&series), vec![(13 * 3600, 111), (14 * 3600, 123)]);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn five_minutes_returns_every_bucket() {
+        let path = gas_db("five-minutes");
+        let series = gas(&path, MeterResolution::FiveMinutes, 14 * 3600, 15 * 3600).unwrap();
+        assert_eq!(series.buckets.len(), 12);
+        assert_eq!(starts_and_values(&series)[0], (14 * 3600, 112));
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn baseline_is_the_last_bucket_before_start_at_any_resolution() {
+        let path = gas_db("baseline");
+        for resolution in [MeterResolution::FiveMinutes, MeterResolution::Hour] {
+            let series = gas(&path, resolution, 14 * 3600, 15 * 3600).unwrap();
+            let baseline = series.baseline.expect("13:55 bucket exists");
+            assert_eq!((baseline.bucket_start, baseline.import_dm3), (13 * 3600 + 55 * 60, 111));
+        }
+        let series = gas(&path, MeterResolution::Hour, 13 * 3600, 15 * 3600).unwrap();
+        assert!(series.baseline.is_none(), "nothing in the hour before 13:00");
+        fs::remove_file(&path).unwrap();
+    }
 }

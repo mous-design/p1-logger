@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { computeTicks, computeValueTicks, formatTick, formatTooltipLabel } from "../chart/ticks";
+import { computeTicks, computeValueTicks, formatTick } from "../chart/ticks";
+import { tooltipProps } from "../chart/tooltip";
 import { useAxisZoom } from "../chart/useAxisZoom";
 import { AXIS_TICK_FONT_SIZE, CHART_MARGIN, X_AXIS_HEIGHT, Y_AXIS_WIDTH } from "../chart/zoom";
 import { AxisScrollbar } from "../chart/AxisScrollbar";
 import { computeYDomain, type YDomainOptions } from "../chart/range";
 import { ZoomIconGutter } from "../chart/ZoomIconGutter";
 import type { Period, PowerPoint } from "../types";
-import { formatMilli, tooltipFormatter } from "../chart/format";
+import { formatMilli } from "../chart/format";
 
 // Tooltip lists items in Line-render order (min, avg, max), but that's the
 // wrong order to read on hover -- max/avg/min matches how the eye scans the
@@ -27,7 +28,13 @@ export function formatKw(watts: number): string {
   return formatMilli(watts, "kW", 1);
 }
 
-const formatTooltipValueKw = tooltipFormatter((watts) => formatMilli(watts, "kW", 2));
+const formatTooltipValueKw = (watts: number) => formatMilli(watts, "kW", 2);
+
+// Day and week come per minute, longer periods per day (see
+// Period::resolution in p1-web's period.rs) -- a daily point has no time.
+function hasTimeOfDay(period: Period): boolean {
+  return period === "day" || period === "week";
+}
 
 // Shared with PowerWidget's compact MiniChart, so the tile and the detail
 // view always use the same colors for min/avg/max.
@@ -161,8 +168,7 @@ export function PowerChart({ period, start, end, points }: PowerChartProps) {
                     stroke instead of blending into the dashed grid. */}
                 <ReferenceLine y={0} className="zero-line" />
                 <Tooltip
-                  labelFormatter={(t) => formatTooltipLabel(period, t)}
-                  formatter={formatTooltipValueKw}
+                  {...tooltipProps("Actueel vermogen", period, formatTooltipValueKw, { withTime: hasTimeOfDay(period), showSeriesName: true })}
                   itemSorter={tooltipItemSorter}
                 />
                 {POWER_SERIES.map((s) => (

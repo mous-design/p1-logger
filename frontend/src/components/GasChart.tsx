@@ -1,14 +1,16 @@
 import { useMemo } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { gasDeltas, gasNetTotal } from "../chart/deltas";
-import { computeTicks, computeValueTicks, formatTick, formatTooltipLabel } from "../chart/ticks";
+import { usageLineProps } from "../chart/usageLine";
+import { tooltipProps } from "../chart/tooltip";
+import { computeTicks, computeValueTicks, formatTick } from "../chart/ticks";
 import { useAxisZoom } from "../chart/useAxisZoom";
 import { AXIS_TICK_FONT_SIZE, CHART_MARGIN, X_AXIS_HEIGHT, Y_AXIS_WIDTH } from "../chart/zoom";
 import { AxisScrollbar } from "../chart/AxisScrollbar";
 import { computeYDomain, type YDomainOptions } from "../chart/range";
 import { ZoomIconGutter } from "../chart/ZoomIconGutter";
 import type { GasPoint, Period } from "../types";
-import { formatEuro, formatMilli, tooltipFormatter } from "../chart/format";
+import { formatEuro, formatMilli } from "../chart/format";
 import { gasCost } from "../chart/costs";
 import { useTariffs } from "../hooks/useTariffs";
 
@@ -31,7 +33,7 @@ export function formatM3(dm3: number): string {
   return formatMilli(dm3, "m³", 2);
 }
 
-const formatTooltipValueM3 = tooltipFormatter((dm3) => formatMilli(dm3, "m³", 3));
+const formatTooltipValueM3 = (dm3: number) => formatMilli(dm3, "m³", 3);
 
 // A standalone headline number gets more precision than an axis tick does --
 // no shared-width constraint to worry about here.
@@ -117,9 +119,15 @@ export function GasChart({ period, start, end, baseline, points }: GasChartProps
                   tick={{ fontSize: AXIS_TICK_FONT_SIZE }}
                 />
                 <ReferenceLine y={0} className="zero-line" />
-                <Tooltip labelFormatter={(t) => formatTooltipLabel(period, t)} formatter={formatTooltipValueM3} />
+                <Tooltip {...tooltipProps("Toename meterstand", period, formatTooltipValueM3, { withTime: true, showSeriesName: false })} />
                 {GAS_SERIES.map((s) => (
-                  <Line key={s.dataKey} type="monotone" dataKey={s.dataKey} stroke={s.color} dot={false} name={s.name} isAnimationActive={false} />
+                  <Line
+                    key={s.dataKey}
+                    dataKey={s.dataKey}
+                    {...usageLineProps(s.color)}
+                    name={s.name}
+                    isAnimationActive={false}
+                  />
                 ))}
               </LineChart>
             </ResponsiveContainer>

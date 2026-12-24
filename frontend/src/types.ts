@@ -29,12 +29,11 @@ export interface ElectricityPoint {
   t: number;
   net_t1_wh: number;
   net_t2_wh: number;
-  /** Raw register readings at the end of the hour -- null for hours that
-   * haven't been (re-)aggregated since these were added server-side. */
-  import_t1_wh: number | null;
-  export_t1_wh: number | null;
-  import_t2_wh: number | null;
-  export_t2_wh: number | null;
+  /** Raw register readings at the end of the bucket. */
+  import_t1_wh: number;
+  export_t1_wh: number;
+  import_t2_wh: number;
+  export_t2_wh: number;
 }
 
 export interface ElectricitySeries {
@@ -42,8 +41,9 @@ export interface ElectricitySeries {
   period: Period;
   start: number;
   end: number;
-  /** The register at `start` (the bucket of the hour before it); absent if
-   * that hour has no data -- see deltas.ts for why this isn't just points[0]. */
+  /** The register at `start` (the last bucket before it); absent if the
+   * hour before `start` has no data -- see deltas.ts for why this isn't just
+   * points[0]. */
   baseline?: ElectricityPoint;
   points: ElectricityPoint[];
 }

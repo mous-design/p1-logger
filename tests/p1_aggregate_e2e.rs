@@ -59,10 +59,82 @@ fn aggregates_and_archives_a_completed_day() {
     assert!(archived.exists(), "completed day's raw file should now live in processed/");
 
     let aggregates = Connection::open(dir.join("aggregates.sqlite3")).unwrap();
-    for table in ["power_1day", "meter_electricity", "meter_gas"] {
-        let count: i64 = aggregates.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap();
+    // Only the day's own range: its first gas readings (00:00/00:01 here)
+    // also close the previous day's last 5-minute bucket, written as well.
+    for table in ["power_1day", "meter_electricity_5min", "meter_gas_5min"] {
+        let count: i64 = aggregates
+            .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE bucket_start >= ?1"), [LONG_PAST_DAY_START], |row| row.get(0))
+            .unwrap();
         assert_eq!(count, 1, "expected exactly one row in {table} for the one day inserted");
     }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One telegram with every type. Gas carries `gas_timestamp`, the time of its
+/// last capture, like the real meter's.
+fn full_telegram(timestamp: i64, gas_timestamp: i64) -> Telegram {
+    let records = vec![
+        Record { kind: "P-import", timestamp, value: 100 },
+        Record { kind: "P-export", timestamp, value: 0 },
+        Record { kind: "E-import-T1", timestamp, value: 1_000 },
+        Record { kind: "E-import-T2", timestamp, value: 2_000 },
+        Record { kind: "E-export-T1", timestamp, value: 0 },
+        Record { kind: "E-export-T2", timestamp, value: 0 },
+        Record { kind: "G-import", timestamp: gas_timestamp, value: gas_timestamp - LONG_PAST_DAY_START },
+    ];
+    Telegram { timestamp, records }
+}
+
+#[test]
+fn late_telegram_is_merged_into_the_archived_day() {
+    let dir = fresh_temp_dir("late");
+    let data_dir = dir.to_str().unwrap();
+    let next_day_start = LONG_PAST_DAY_START + SECONDS_PER_DAY;
+    let last_gas_bucket = next_day_start - 300;
+
+    // Two telegrams a minute apart that repeat one gas capture, then the next
+    // day's first telegram, whose midnight capture closes this day's last bucket.
+    let first = LONG_PAST_DAY_START + 3_600;
+    let mut store = db::RawStore::new(dir.clone());
+    store.insert(&full_telegram(first, first)).unwrap();
+    store.insert(&full_telegram(first + 60, first)).unwrap();
+    store.insert(&full_telegram(next_day_start + 10, next_day_start)).unwrap();
+    drop(store);
+    assert!(run_p1_aggregate(&["--data-dir", data_dir]).status.success());
+
+    // One telegram the archive already has, and one it doesn't.
+    let mut store = db::RawStore::new(dir.clone());
+    store.insert(&full_telegram(first, first)).unwrap();
+    store.insert(&full_telegram(first + 120, first)).unwrap();
+    drop(store);
+    let output = run_p1_aggregate(&["--data-dir", data_dir]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("already archived"), "a merge must leave a log line, got: {stderr}");
+
+    let day_file = db::day_file_path(&dir, LONG_PAST_DAY_START / SECONDS_PER_DAY);
+    assert!(!day_file.exists(), "the late day-file should have been archived away");
+    let archived = Connection::open(dir.join("processed").join(day_file.file_name().unwrap())).unwrap();
+    let count = |kind: &str| -> i64 {
+        archived.query_row("SELECT COUNT(*) FROM readings WHERE type = ?1", [kind], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(count("P-import"), 3, "two archived readings plus the one new late reading");
+    assert_eq!(count("G-import"), 2, "archived repeats of a gas capture are kept, late copies of it are not added");
+
+    let aggregates = Connection::open(dir.join("aggregates.sqlite3")).unwrap();
+    let minutes: i64 = aggregates
+        .query_row(
+            "SELECT COUNT(*) FROM power_1min WHERE bucket_start >= ?1 AND bucket_start < ?2",
+            [LONG_PAST_DAY_START, next_day_start],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(minutes, 3, "the aggregates must cover the whole day, not only the late telegrams");
+    let gas_at_midnight: i64 = aggregates
+        .query_row("SELECT import_dm3 FROM meter_gas_5min WHERE bucket_start = ?1", [last_gas_bucket], |row| row.get(0))
+        .expect("the day's last gas bucket must survive re-aggregation");
+    assert_eq!(gas_at_midnight, SECONDS_PER_DAY);
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

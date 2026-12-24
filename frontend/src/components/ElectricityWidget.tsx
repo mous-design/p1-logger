@@ -12,7 +12,7 @@ export function ElectricityWidget({ onOpen }: { onOpen: () => void }) {
   return (
     <WidgetTile title="Elektraverbruik" onOpen={onOpen} loading={loading} error={error}>
       {data?.metric === "electricity" && (
-        <MiniChart points={deltaPoints} series={ELECTRICITY_COMBINED_SERIES} height={280} formatY={formatKwh} yDomain={ELECTRICITY_Y_DOMAIN} />
+        <MiniChart points={deltaPoints} series={ELECTRICITY_COMBINED_SERIES} height={280} formatY={formatKwh} yDomain={ELECTRICITY_Y_DOMAIN} usage />
       )}
     </WidgetTile>
   );

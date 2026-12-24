@@ -13,11 +13,12 @@ export interface ElectricityDeltaPoint extends Pick<ElectricityPoint, "t" | "net
 // turns the cumulative register into that per-bucket delta, so an idle
 // bucket reads as 0 rather than "whatever the running total happened to be".
 //
-// Each point is the register's last reading *within* its hour, so the first
-// bucket's own usage needs the register at the period's start: `baseline`,
-// the bucket of the hour before (sent separately by the API). Without one
-// (that hour has no data), the first delta is 0 and the totals start at the
-// first point -- the one case where a period's first hour can't be counted.
+// Each point is the register's last reading *within* its bucket, so the
+// first bucket's own usage needs the register at the period's start:
+// `baseline`, the last bucket before it (sent separately by the API).
+// Without one (the hour before has no data), the first delta is 0 and the
+// totals start at the first point -- the one case where a period's first
+// bucket can't be counted.
 
 export function electricityDeltas(points: ElectricityPoint[], baseline: ElectricityPoint | undefined): ElectricityDeltaPoint[] {
   return points.map((p, i) => {
@@ -32,12 +33,11 @@ export function electricityDeltas(points: ElectricityPoint[], baseline: Electric
 export interface ElectricityTotals {
   netT1Wh: number;
   netT2Wh: number;
-  /** Taken from the grid / delivered to it, per tariff -- null when either
-   * end of the period predates the register columns (see ElectricityPoint). */
-  importT1Wh: number | null;
-  exportT1Wh: number | null;
-  importT2Wh: number | null;
-  exportT2Wh: number | null;
+  /** Taken from the grid / delivered to it, per tariff. */
+  importT1Wh: number;
+  exportT1Wh: number;
+  importT2Wh: number;
+  exportT2Wh: number;
 }
 
 export type RegisterKey = "import_t1_wh" | "export_t1_wh" | "import_t2_wh" | "export_t2_wh";
@@ -50,11 +50,7 @@ export function electricityTotals(points: ElectricityPoint[], baseline: Electric
   if (!first || !last) {
     return { netT1Wh: 0, netT2Wh: 0, importT1Wh: 0, exportT1Wh: 0, importT2Wh: 0, exportT2Wh: 0 };
   }
-  const registerTotal = (key: RegisterKey): number | null => {
-    const from = first[key];
-    const to = last[key];
-    return from === null || to === null ? null : to - from;
-  };
+  const registerTotal = (key: RegisterKey): number => last[key] - first[key];
   return {
     netT1Wh: last.net_t1_wh - first.net_t1_wh,
     netT2Wh: last.net_t2_wh - first.net_t2_wh,

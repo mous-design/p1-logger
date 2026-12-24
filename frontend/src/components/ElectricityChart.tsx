@@ -1,14 +1,16 @@
 import { useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { electricityDeltas, electricityTotals } from "../chart/deltas";
-import { computeTicks, computeValueTicks, formatTick, formatTooltipLabel } from "../chart/ticks";
+import { usageLineProps } from "../chart/usageLine";
+import { tooltipProps } from "../chart/tooltip";
+import { computeTicks, computeValueTicks, formatTick } from "../chart/ticks";
 import { useAxisZoom } from "../chart/useAxisZoom";
 import { AXIS_TICK_FONT_SIZE, CHART_MARGIN, X_AXIS_HEIGHT, Y_AXIS_WIDTH } from "../chart/zoom";
 import { AxisScrollbar } from "../chart/AxisScrollbar";
 import { computeYDomain, type YDomainOptions } from "../chart/range";
 import { ZoomIconGutter } from "../chart/ZoomIconGutter";
 import type { ElectricityPoint, Period } from "../types";
-import { formatEuro, formatMilli, tooltipFormatter } from "../chart/format";
+import { formatEuro, formatMilli } from "../chart/format";
 import { electricityCosts } from "../chart/costs";
 import { useTariffs } from "../hooks/useTariffs";
 
@@ -30,7 +32,7 @@ const ELECTRICITY_DETAIL_SERIES = [...ELECTRICITY_SERIES, ...ELECTRICITY_COMBINE
 const ELECTRICITY_KEYS = ELECTRICITY_DETAIL_SERIES.map((s) => s.dataKey);
 
 // Shared with ElectricityWidget, so tile and detail view scale the same way.
-// Net usage per hour is signed (export below 0), so 0 is the line that
+// Net usage per bucket is signed (export below 0), so 0 is the line that
 // matters; flatSpan (in Wh) keeps 1-decimal kWh tick labels distinct.
 export const ELECTRICITY_Y_DOMAIN: YDomainOptions = { includeZero: true, flatSpan: 1000 };
 
@@ -47,28 +49,19 @@ export function formatKwh(wh: number): string {
   return formatMilli(wh, "kWh", 1);
 }
 
-const formatTooltipValueKwh = tooltipFormatter((wh) => formatMilli(wh, "kWh", 3));
+const formatTooltipValueKwh = (wh: number) => formatMilli(wh, "kWh", 3);
 
 // A standalone headline number gets more precision than an axis tick does --
-// no shared-width constraint to worry about here. "—" for a register total
-// that can't be computed yet (see ElectricityTotals).
-function formatKwhSummary(wh: number | null): string {
-  return wh === null ? "—" : formatMilli(wh, "kWh", 2);
+// no shared-width constraint to worry about here.
+function formatKwhSummary(wh: number): string {
+  return formatMilli(wh, "kWh", 2);
 }
 
 // kWh with its price after it: `eur` undefined means no tariffs are
-// configured (no price shown at all), null means not computable ("—").
-function formatKwhWithEuro(wh: number | null, eur: number | null | undefined): string {
+// configured (no price shown at all).
+function formatKwhWithEuro(wh: number, eur: number | undefined): string {
   if (eur === undefined) return formatKwhSummary(wh);
-  return `${formatKwhSummary(wh)} (${eur === null ? "—" : formatEuro(eur)})`;
-}
-
-function minus(a: number | null, b: number | null): number | null {
-  return a === null || b === null ? null : a - b;
-}
-
-function plus(a: number | null, b: number | null): number | null {
-  return a === null || b === null ? null : a + b;
+  return `${formatKwhSummary(wh)} (${formatEuro(eur)})`;
 }
 
 interface ElectricityChartProps {
@@ -86,8 +79,8 @@ export function ElectricityChart({ period, start, end, baseline, points }: Elect
   const costs = useMemo(() => (tariffs ? electricityCosts(points, baseline, tariffs) : null), [points, baseline, tariffs]);
   // A tariff's own total is what it cost net: used minus delivered back.
   // `netEur` is null without tariffs, so `netEur?.t1` reads as undefined
-  // ("no price shown") -- distinct from a null t1 ("not computable").
-  const netEur = costs && { t1: minus(costs.importT1Eur, costs.exportT1Eur), t2: minus(costs.importT2Eur, costs.exportT2Eur) };
+  // ("no price shown").
+  const netEur = costs && { t1: costs.importT1Eur - costs.exportT1Eur, t2: costs.importT2Eur - costs.exportT2Eur };
   const domainY = useMemo(() => computeYDomain(deltaPoints, ELECTRICITY_KEYS, ELECTRICITY_Y_DOMAIN), [deltaPoints]);
   const {
     rangeX,
@@ -140,7 +133,7 @@ export function ElectricityChart({ period, start, end, baseline, points }: Elect
         {formatKwhWithEuro(totals.importT2Wh, costs?.importT2Eur)}, totaal {formatKwhWithEuro(totals.netT2Wh, netEur?.t2)}
       </p>
       <p className="net-total">
-        Totaal: {formatKwhWithEuro(totals.netT1Wh + totals.netT2Wh, netEur ? plus(netEur.t1, netEur.t2) : undefined)}
+        Totaal: {formatKwhWithEuro(totals.netT1Wh + totals.netT2Wh, netEur ? netEur.t1 + netEur.t2 : undefined)}
       </p>
       <div className="series-toggle-row">
         {ELECTRICITY_DETAIL_SERIES.map((s) => {
@@ -193,14 +186,12 @@ export function ElectricityChart({ period, start, end, baseline, points }: Elect
                   tick={{ fontSize: AXIS_TICK_FONT_SIZE }}
                 />
                 <ReferenceLine y={0} className="zero-line" />
-                <Tooltip labelFormatter={(t) => formatTooltipLabel(period, t)} formatter={formatTooltipValueKwh} />
+                <Tooltip {...tooltipProps("Toename meterstand", period, formatTooltipValueKwh, { withTime: true, showSeriesName: true })} />
                 {ELECTRICITY_DETAIL_SERIES.map((s) => (
                   <Line
                     key={s.dataKey}
-                    type="monotone"
                     dataKey={s.dataKey}
-                    stroke={s.color}
-                    dot={false}
+                    {...usageLineProps(s.color)}
                     name={s.name}
                     hide={hiddenKeys.has(s.dataKey)}
                     isAnimationActive={false}

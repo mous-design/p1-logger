@@ -58,9 +58,23 @@ export function DetailView({ initialMetric, onBack }: DetailViewProps) {
           {error && <p>Fout: {error}</p>}
           {data?.metric === "power" && <PowerChart period={data.period} start={data.start} end={data.end} points={data.points} />}
           {data?.metric === "electricity" && (
-            <ElectricityChart period={data.period} start={data.start} end={data.end} baseline={data.baseline} points={data.points} />
+            <ElectricityChart
+              period={data.period}
+              start={data.start}
+              end={data.end}
+              baseline={data.baseline}
+              points={data.points}
+            />
           )}
-          {data?.metric === "gas" && <GasChart period={data.period} start={data.start} end={data.end} baseline={data.baseline} points={data.points} />}
+          {data?.metric === "gas" && (
+            <GasChart
+              period={data.period}
+              start={data.start}
+              end={data.end}
+              baseline={data.baseline}
+              points={data.points}
+            />
+          )}
         </div>
       </div>
     </div>
