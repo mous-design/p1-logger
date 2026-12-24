@@ -135,10 +135,9 @@ fn collect_day_files(dir: &Path) -> std::io::Result<Vec<(i64, PathBuf)>> {
 }
 
 fn current_utc_day_start() -> i64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock before 1970")
-        .as_secs() as i64;
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock before 1970").as_secs()
+            as i64;
     now.div_euclid(SECONDS_PER_DAY) * SECONDS_PER_DAY
 }
 

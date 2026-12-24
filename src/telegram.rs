@@ -53,10 +53,7 @@ pub struct TelegramReader<R> {
 
 impl<R: BufRead> TelegramReader<R> {
     pub fn new(reader: R) -> Self {
-        Self {
-            reader,
-            state: State::AwaitingFirstHeader,
-        }
+        Self { reader, state: State::AwaitingFirstHeader }
     }
 
     /// Reads until one event has happened, or the source is exhausted (return `Ok(None)`).
@@ -162,7 +159,8 @@ mod tests {
         TelegramReader::new(Cursor::new(input.as_bytes()))
     }
 
-    const VALID_TELEGRAM: &str = "/ISK5\\2M550T-1013\r\n\r\n0-0:1.0.0(260712163115S)\r\n1-0:1.8.1(005081.531*kWh)\r\n!F1DE\r\n";
+    const VALID_TELEGRAM: &str =
+        "/ISK5\\2M550T-1013\r\n\r\n0-0:1.0.0(260712163115S)\r\n1-0:1.8.1(005081.531*kWh)\r\n!F1DE\r\n";
 
     fn expect_parsed(event: TelegramEvent) -> (String, Result<Telegram, ParseError>) {
         match event {

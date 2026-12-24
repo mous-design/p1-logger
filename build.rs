@@ -11,6 +11,8 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-changed=frontend/dist");
     if !Path::new("frontend/dist/index.html").exists() {
-        println!("cargo:warning=frontend/dist/index.html not found -- run `./run build-frontend` before building p1-web");
+        println!(
+            "cargo:warning=frontend/dist/index.html not found -- run `./run build-frontend` before building p1-web"
+        );
     }
 }

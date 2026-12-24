@@ -52,8 +52,7 @@ impl RawStore {
 fn insert_records(conn: &mut Connection, records: &[Record]) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     {
-        let mut stmt =
-            tx.prepare_cached("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)")?;
+        let mut stmt = tx.prepare_cached("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)")?;
         for record in records {
             stmt.execute((record.kind, record.timestamp, record.value))?;
         }
@@ -145,10 +144,7 @@ mod tests {
     use crate::parser::Record;
 
     fn telegram_at(timestamp: i64, kind: &'static str, value: i64) -> Telegram {
-        Telegram {
-            timestamp,
-            records: vec![Record { kind, timestamp, value }],
-        }
+        Telegram { timestamp, records: vec![Record { kind, timestamp, value }] }
     }
 
     #[test]

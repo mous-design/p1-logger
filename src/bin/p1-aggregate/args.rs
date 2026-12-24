@@ -23,8 +23,11 @@ pub fn parse_args(raw: &[String]) -> Result<Args, String> {
             }
             "--retention-days" => {
                 let value = iter.next().ok_or("--retention-days needs a value")?;
-                retention_days =
-                    Some(value.parse().map_err(|_| format!("--retention-days must be a non-negative integer, got {value:?}"))?);
+                retention_days = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--retention-days must be a non-negative integer, got {value:?}"))?,
+                );
             }
             other => return Err(format!("unrecognized argument: {other}")),
         }

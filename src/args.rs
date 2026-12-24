@@ -88,25 +88,16 @@ mod tests {
 
     #[test]
     fn rejects_missing_data_dir() {
-        assert_eq!(
-            args(&["/dev/serial0"]),
-            Err("missing --data-dir".to_string())
-        );
+        assert_eq!(args(&["/dev/serial0"]), Err("missing --data-dir".to_string()));
     }
 
     #[test]
     fn rejects_flag_missing_its_value() {
-        assert_eq!(
-            args(&["/dev/serial0", "--data-dir"]),
-            Err("--data-dir needs a value".to_string())
-        );
+        assert_eq!(args(&["/dev/serial0", "--data-dir"]), Err("--data-dir needs a value".to_string()));
     }
 
     #[test]
     fn rejects_second_positional_argument() {
-        assert_eq!(
-            args(&["/dev/serial0", "extra.txt"]),
-            Err("unrecognized argument: extra.txt".to_string())
-        );
+        assert_eq!(args(&["/dev/serial0", "extra.txt"]), Err("unrecognized argument: extra.txt".to_string()));
     }
 }

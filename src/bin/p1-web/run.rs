@@ -19,10 +19,12 @@ pub fn run(bind_addr: &str, state: AppState) -> Result<(), Box<dyn std::error::E
         .map(|_| {
             let server = Arc::clone(&server);
             let state = Arc::clone(&state);
-            std::thread::spawn(move || loop {
-                match server.recv() {
-                    Ok(request) => handle_request(request, &state),
-                    Err(err) => log::error!("failed to receive request: {err}"),
+            std::thread::spawn(move || {
+                loop {
+                    match server.recv() {
+                        Ok(request) => handle_request(request, &state),
+                        Err(err) => log::error!("failed to receive request: {err}"),
+                    }
                 }
             })
         })

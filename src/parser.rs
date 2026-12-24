@@ -61,18 +61,11 @@ pub fn parse_telegram(raw: &str) -> Result<Telegram, ParseError> {
 fn verify_crc(raw: &str) -> Result<(), ParseError> {
     let bang_pos = raw.find('!').ok_or(ParseError::CrcMissing)?;
     let (body, after_bang) = raw.split_at(bang_pos + 1);
-    let hex = after_bang
-        .trim_end()
-        .get(0..4)
-        .ok_or(ParseError::CrcMissing)?;
+    let hex = after_bang.trim_end().get(0..4).ok_or(ParseError::CrcMissing)?;
     let expected = u16::from_str_radix(hex, 16).map_err(|_| ParseError::CrcMissing)?;
     let actual = crc16_arc(body.as_bytes());
 
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(ParseError::CrcMismatch { expected, actual })
-    }
+    if actual == expected { Ok(()) } else { Err(ParseError::CrcMismatch { expected, actual }) }
 }
 
 fn crc16_arc(data: &[u8]) -> u16 {
@@ -80,11 +73,7 @@ fn crc16_arc(data: &[u8]) -> u16 {
     for &b in data {
         crc ^= b as u16;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xA001
-            } else {
-                crc >> 1
-            };
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xA001 } else { crc >> 1 };
         }
     }
     crc
@@ -131,11 +120,7 @@ fn parse_dsmr_timestamp(raw: &str) -> Result<i64, ParseError> {
     let naive = date.and_hms_opt(hour, minute, second).ok_or_else(bad)?;
     let offset = FixedOffset::east_opt(offset_hours * 3600).ok_or_else(bad)?;
 
-    offset
-        .from_local_datetime(&naive)
-        .single()
-        .map(|dt| dt.timestamp())
-        .ok_or_else(bad)
+    offset.from_local_datetime(&naive).single().map(|dt| dt.timestamp()).ok_or_else(bad)
 }
 
 fn obis_kind(code: &str) -> Option<&'static str> {
@@ -180,11 +165,7 @@ fn parse_records(raw: &str, telegram_timestamp: i64) -> Result<Vec<Record>, Pars
         }
 
         let numeric = value_raw.split('*').next().unwrap();
-        records.push(Record {
-            kind,
-            timestamp,
-            value: parse_scaled_int(numeric)?,
-        });
+        records.push(Record { kind, timestamp, value: parse_scaled_int(numeric)? });
     }
 
     Ok(records)
@@ -223,9 +204,7 @@ fn parse_scaled_int(numeric: &str) -> Result<i64, ParseError> {
         frac_part
     };
 
-    format!("{int_part}{frac_part:0<3}")
-        .parse::<i64>()
-        .map_err(|_| bad())
+    format!("{int_part}{frac_part:0<3}").parse::<i64>().map_err(|_| bad())
 }
 
 #[cfg(test)]
@@ -271,17 +250,11 @@ mod tests {
         let records = telegram.records;
 
         assert_eq!(
-            records
-                .iter()
-                .find(|r| r.kind == "E-import-T1")
-                .expect("E-import-T1 present"),
+            records.iter().find(|r| r.kind == "E-import-T1").expect("E-import-T1 present"),
             &Record { kind: "E-import-T1", timestamp: GLOBAL_TS, value: 5_081_531 }
         );
         assert_eq!(
-            records
-                .iter()
-                .find(|r| r.kind == "P-L1-import")
-                .expect("P-L1-import present"),
+            records.iter().find(|r| r.kind == "P-L1-import").expect("P-L1-import present"),
             &Record { kind: "P-L1-import", timestamp: GLOBAL_TS, value: 83 }
         );
         // Gas record must carry its own embedded timestamp, not the telegram's.
@@ -299,10 +272,7 @@ mod tests {
     #[test]
     fn rejects_bad_crc() {
         let telegram = sample_telegram().replace("C62E", "0000");
-        assert!(matches!(
-            parse_telegram(&telegram),
-            Err(ParseError::CrcMismatch { .. })
-        ));
+        assert!(matches!(parse_telegram(&telegram), Err(ParseError::CrcMismatch { .. })));
     }
 
     #[test]
@@ -320,31 +290,20 @@ mod tests {
     #[test]
     fn extract_groups_rejects_stray_characters_between_groups() {
         assert_eq!(extract_groups("(xx)(zz)"), Ok(vec!["xx", "zz"]));
-        assert_eq!(
-            extract_groups("(xx)yy(zz)"),
-            Err(ParseError::MalformedLine("(xx)yy(zz)".to_string()))
-        );
-        assert_eq!(
-            extract_groups("(xx"),
-            Err(ParseError::MalformedLine("(xx".to_string()))
-        );
+        assert_eq!(extract_groups("(xx)yy(zz)"), Err(ParseError::MalformedLine("(xx)yy(zz)".to_string())));
+        assert_eq!(extract_groups("(xx"), Err(ParseError::MalformedLine("(xx".to_string())));
     }
 
     #[test]
     fn rejects_line_with_stray_characters_between_groups() {
-        let telegram = sample_telegram().replace(
-            "0-1:24.2.1(260712163001S)(07731.454*m3)",
-            "0-1:24.2.1(260712163001S)stray(07731.454*m3)",
-        );
+        let telegram = sample_telegram()
+            .replace("0-1:24.2.1(260712163001S)(07731.454*m3)", "0-1:24.2.1(260712163001S)stray(07731.454*m3)");
         let bang = telegram.find('!').unwrap();
         let body = &telegram[..bang + 1];
         let recomputed = crc16_arc(body.as_bytes());
         let telegram = format!("{body}{recomputed:04X}\r\n");
 
-        assert!(matches!(
-            parse_telegram(&telegram),
-            Err(ParseError::MalformedLine(_))
-        ));
+        assert!(matches!(parse_telegram(&telegram), Err(ParseError::MalformedLine(_))));
     }
 
     #[test]

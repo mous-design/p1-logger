@@ -42,11 +42,9 @@ fn reads_a_multi_telegram_file_and_writes_every_record() {
 
     let conn = Connection::open(&day_file).unwrap();
     let get = |kind: &str, timestamp: i64| -> i64 {
-        conn.query_row(
-            "SELECT value FROM readings WHERE type = ?1 AND timestamp = ?2",
-            (kind, timestamp),
-            |row| row.get(0),
-        )
+        conn.query_row("SELECT value FROM readings WHERE type = ?1 AND timestamp = ?2", (kind, timestamp), |row| {
+            row.get(0)
+        })
         .unwrap_or_else(|err| panic!("missing {kind}@{timestamp}: {err}"))
     };
 

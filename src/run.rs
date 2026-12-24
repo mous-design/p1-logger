@@ -5,7 +5,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 
 /// `std::sync::mpsc` has no `len()`, so the backlog is tracked by hand:
 /// +1 right before a send (undone if it fails), -1 once the writer thread has
@@ -86,7 +86,10 @@ pub fn run(
                 }
             }
             TelegramEvent::HeaderLost { lines } => {
-                log::warn!("telegram header lost: abandoned {} lines, their CRC can't be checked without it", lines.len());
+                log::warn!(
+                    "telegram header lost: abandoned {} lines, their CRC can't be checked without it",
+                    lines.len()
+                );
                 if let Some(dir) = &bad_telegram_dir {
                     dump_bad_telegram(dir, "HeaderLost", &lines.concat());
                 }
@@ -122,10 +125,7 @@ pub fn run(
 fn dump_bad_telegram(dir: &Path, kind: &str, text: &str) {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = dir.join(format!("{kind}-{now}-{n}.txt"));
     if let Err(err) = std::fs::write(&path, text) {
         log::error!("failed to write bad telegram dump to {path:?}: {err}");

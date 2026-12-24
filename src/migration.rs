@@ -89,9 +89,8 @@ fn aggregate_archived_day(conn: &mut Connection, processed_dir: &Path, day: i64)
 fn convert_electricity(tx: &Transaction) -> Result<()> {
     // 0.1.0 had no import and export registers, and 0.2.0 left them NULL for
     // the hours recorded before it.
-    let has_registers = tx
-        .prepare("SELECT 1 FROM pragma_table_info('meter_electricity') WHERE name = 'import_t1_wh'")?
-        .exists([])?;
+    let has_registers =
+        tx.prepare("SELECT 1 FROM pragma_table_info('meter_electricity') WHERE name = 'import_t1_wh'")?.exists([])?;
     let registers =
         if has_registers { "import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh" } else { "NULL, NULL, NULL, NULL" };
     // Newest first, so that each estimate can count back from the hour after it.
@@ -107,15 +106,17 @@ fn convert_electricity(tx: &Transaction) -> Result<()> {
         let bucket_start = row.get::<_, i64>(0)? + 55 * 60;
         let (net_t1_wh, net_t2_wh) = (row.get(1)?, row.get(2)?);
         let bucket = match (row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?) {
-            (Some(import_t1_wh), Some(export_t1_wh), Some(import_t2_wh), Some(export_t2_wh)) => ElectricityMeterBucket {
-                bucket_start,
-                net_t1_wh,
-                net_t2_wh,
-                import_t1_wh,
-                export_t1_wh,
-                import_t2_wh,
-                export_t2_wh,
-            },
+            (Some(import_t1_wh), Some(export_t1_wh), Some(import_t2_wh), Some(export_t2_wh)) => {
+                ElectricityMeterBucket {
+                    bucket_start,
+                    net_t1_wh,
+                    net_t2_wh,
+                    import_t1_wh,
+                    export_t1_wh,
+                    import_t2_wh,
+                    export_t2_wh,
+                }
+            }
             _ => {
                 estimated += 1;
                 estimate_registers(bucket_start, net_t1_wh, net_t2_wh, next_bucket(tx, bucket_start)?)
@@ -163,7 +164,15 @@ fn estimate_registers(
         }
         None => (net_t1_wh.max(0), (-net_t1_wh).max(0), net_t2_wh.max(0), (-net_t2_wh).max(0)),
     };
-    ElectricityMeterBucket { bucket_start, net_t1_wh, net_t2_wh, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh }
+    ElectricityMeterBucket {
+        bucket_start,
+        net_t1_wh,
+        net_t2_wh,
+        import_t1_wh,
+        export_t1_wh,
+        import_t2_wh,
+        export_t2_wh,
+    }
 }
 
 fn next_bucket(tx: &Transaction, bucket_start: i64) -> Result<Option<ElectricityMeterBucket>> {
@@ -249,12 +258,14 @@ mod tests {
 
     /// Every row as (bucket_start, net T1, import T1, export T1).
     fn t1_rows(conn: &Connection) -> Vec<(i64, i64, i64, i64)> {
-        conn.prepare("SELECT bucket_start, net_t1_wh, import_t1_wh, export_t1_wh FROM meter_electricity_5min ORDER BY 1")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-            .unwrap()
-            .collect::<Result<_>>()
-            .unwrap()
+        conn.prepare(
+            "SELECT bucket_start, net_t1_wh, import_t1_wh, export_t1_wh FROM meter_electricity_5min ORDER BY 1",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        .unwrap()
+        .collect::<Result<_>>()
+        .unwrap()
     }
 
     fn gas_rows(conn: &Connection) -> Vec<(i64, i64)> {
@@ -323,7 +334,12 @@ mod tests {
         move_hourly_meter_tables(&mut conn, &dir).unwrap();
         assert_eq!(
             t1_rows(&conn),
-            vec![(3_300, 100, 5_080, 4_980), (6_900, 130, 5_110, 4_980), (10_500, 110, 5_110, 5_000), (10_800, 115, 5_115, 5_000)]
+            vec![
+                (3_300, 100, 5_080, 4_980),
+                (6_900, 130, 5_110, 4_980),
+                (10_500, 110, 5_110, 5_000),
+                (10_800, 115, 5_115, 5_000)
+            ]
         );
         assert_old_tables_gone(&conn);
         std::fs::remove_dir_all(&dir).unwrap();

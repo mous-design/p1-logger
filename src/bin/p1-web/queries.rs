@@ -72,7 +72,9 @@ fn meter_series<B>(
     };
     let buckets_sql = match resolution {
         MeterResolution::FiveMinutes => {
-            format!("SELECT bucket_start, {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 ORDER BY bucket_start")
+            format!(
+                "SELECT bucket_start, {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 ORDER BY bucket_start"
+            )
         }
         // An hour's register is that of its last 5-minute bucket: with a
         // single max() in the query, SQLite takes the other (bare) columns
@@ -123,7 +125,12 @@ pub fn electricity(
     })
 }
 
-pub fn gas(path: &Path, resolution: MeterResolution, start: i64, end: i64) -> rusqlite::Result<MeterSeries<GasMeterBucket>> {
+pub fn gas(
+    path: &Path,
+    resolution: MeterResolution,
+    start: i64,
+    end: i64,
+) -> rusqlite::Result<MeterSeries<GasMeterBucket>> {
     meter_series(path, "meter_gas_5min", "import_dm3", resolution, start, end, |bucket_start, row| {
         Ok(GasMeterBucket { bucket_start, import_dm3: row.get(1)? })
     })
@@ -155,9 +162,11 @@ pub struct CurrentReadings {
 }
 
 fn latest(conn: &Connection, kind: &str) -> rusqlite::Result<Option<(i64, i64)>> {
-    conn.query_row("SELECT timestamp, value FROM readings WHERE type = ?1 ORDER BY timestamp DESC LIMIT 1", [kind], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })
+    conn.query_row(
+        "SELECT timestamp, value FROM readings WHERE type = ?1 ORDER BY timestamp DESC LIMIT 1",
+        [kind],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
     .optional()
 }
 
@@ -169,10 +178,9 @@ fn net(import: Option<(i64, i64)>, export: Option<(i64, i64)>) -> Option<i64> {
 }
 
 pub fn current(data_dir: &Path) -> rusqlite::Result<CurrentReadings> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock before 1970")
-        .as_secs() as i64;
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock before 1970").as_secs()
+            as i64;
     let today = now.div_euclid(SECONDS_PER_DAY);
     let path = p1_logger::db::day_file_path(data_dir, today);
 
@@ -226,8 +234,11 @@ mod tests {
         let _ = fs::remove_file(&path);
         let conn = p1_logger::aggregate::open_aggregates_db(&path).unwrap();
         for i in 0..24 {
-            conn.execute("INSERT INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)", (13 * 3600 + i * 300, 100 + i))
-                .unwrap();
+            conn.execute(
+                "INSERT INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)",
+                (13 * 3600 + i * 300, 100 + i),
+            )
+            .unwrap();
         }
         path
     }

@@ -84,7 +84,9 @@ pub fn handle(state: &AppState, path: &str, query: &str) -> Option<Response<Curs
     match (segments.next(), segments.next(), segments.next(), segments.next()) {
         (Some("api"), Some("current"), None, None) => Some(handle_current(&state.data_dir)),
         (Some("api"), Some("series"), Some(metric), None) => Some(handle_series(&state.aggregates_path, metric, query)),
-        (Some("api"), Some("tariffs"), None, None) => Some(json_response(TariffsResponse { tariffs: state.tariffs.as_deref() })),
+        (Some("api"), Some("tariffs"), None, None) => {
+            Some(json_response(TariffsResponse { tariffs: state.tariffs.as_deref() }))
+        }
         (Some("api"), ..) => Some(error_response(404, "not found")),
         _ => None,
     }
@@ -114,12 +116,19 @@ fn handle_series(aggregates_path: &Path, metric: &str, query: &str) -> Response<
     match (metric, params) {
         ("power", Ok((period, start, end))) => {
             let result = queries::power(aggregates_path, period.resolution(), start, end);
-            series_response("power", period, start, end, result.map(|buckets| (None, buckets.into_iter().map(power_point).collect())))
+            series_response(
+                "power",
+                period,
+                start,
+                end,
+                result.map(|buckets| (None, buckets.into_iter().map(power_point).collect())),
+            )
         }
         ("electricity", Ok((period, start, end))) => {
             let resolution = period.meter_resolution();
             let result = queries::electricity(aggregates_path, resolution, start, end);
-            let result = result.map(|s| (s.baseline.map(electricity_point), s.buckets.into_iter().map(electricity_point).collect()));
+            let result = result
+                .map(|s| (s.baseline.map(electricity_point), s.buckets.into_iter().map(electricity_point).collect()));
             series_response("electricity", period, start, end, result)
         }
         ("gas", Ok((period, start, end))) => {
@@ -183,15 +192,11 @@ fn handle_current(data_dir: &Path) -> Response<Cursor<Vec<u8>>> {
     }
 }
 
-/// Simple query-string parser. Since all values are either numeric or enum, we 
-/// don't need RFC 3986 percent-decoding. Mind you: should that change, start 
+/// Simple query-string parser. Since all values are either numeric or enum, we
+/// don't need RFC 3986 percent-decoding. Mind you: should that change, start
 /// using a proper decoder with correct UTF-8 handling.
 fn parse_query(query: &str) -> std::collections::HashMap<&str, &str> {
-    query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .filter(|(key, _)| !key.is_empty())
-        .collect()
+    query.split('&').filter_map(|pair| pair.split_once('=')).filter(|(key, _)| !key.is_empty()).collect()
 }
 
 fn json_response(body: impl Serialize) -> Response<Cursor<Vec<u8>>> {

@@ -87,12 +87,7 @@ fn dedup_last_per_timestamp(series: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
 /// file gets recomputed hourly, so every anomaly in it (real or just a
 /// symptom of the day being incomplete) would otherwise get logged again
 /// and again, all day, for the exact same underlying cause.
-fn net_series_sorted(
-    conn: &Connection,
-    import_kind: &str,
-    export_kind: &str,
-    quiet: bool,
-) -> Result<Vec<(i64, i64)>> {
+fn net_series_sorted(conn: &Connection, import_kind: &str, export_kind: &str, quiet: bool) -> Result<Vec<(i64, i64)>> {
     let imports = dedup_last_per_timestamp(read_series_sorted(conn, import_kind)?);
     // For exports: convert vec to hashmap for O(1) lookup. Explicit dedup
     // here too even though collect() into a HashMap already keeps only the
@@ -107,12 +102,16 @@ fn net_series_sorted(
         match exports.remove(&timestamp) {
             Some(export) => net.push((timestamp, import - export)),
             None if quiet => {}
-            None => log::warn!("{import_kind} at {timestamp} has no matching {export_kind}; skipped from net aggregates"),
+            None => {
+                log::warn!("{import_kind} at {timestamp} has no matching {export_kind}; skipped from net aggregates")
+            }
         }
     }
     if !quiet {
         for orphan_timestamp in exports.into_keys() {
-            log::warn!("{export_kind} at {orphan_timestamp} has no matching {import_kind}; skipped from net aggregates");
+            log::warn!(
+                "{export_kind} at {orphan_timestamp} has no matching {import_kind}; skipped from net aggregates"
+            );
         }
     }
     if !net.is_sorted_by_key(|(timestamp, _)| *timestamp) {
@@ -268,10 +267,7 @@ fn gas_meter_buckets(conn: &Connection) -> Result<Vec<GasMeterBucket>> {
     let by_bucket = readings.into_iter().map(|(timestamp, value)| (gas_bucket_start(timestamp), value)).collect();
     let mut buckets: Vec<(i64, i64)> = last_value_per_bucket(by_bucket, METER_BUCKET_SECONDS).into_iter().collect();
     buckets.sort_unstable_by_key(|(bucket_start, _)| *bucket_start);
-    Ok(buckets
-        .into_iter()
-        .map(|(bucket_start, import_dm3)| GasMeterBucket { bucket_start, import_dm3 })
-        .collect())
+    Ok(buckets.into_iter().map(|(bucket_start, import_dm3)| GasMeterBucket { bucket_start, import_dm3 }).collect())
 }
 
 /// Computes every aggregate for one raw day-file's connection. `quiet`: see
@@ -404,7 +400,10 @@ pub fn write_day(
     {
         tx.execute("DELETE FROM power_1min WHERE bucket_start >= ?1 AND bucket_start < ?2", (day_start, day_end))?;
         tx.execute("DELETE FROM power_1day WHERE bucket_start >= ?1 AND bucket_start < ?2", (day_start, day_end))?;
-        tx.execute("DELETE FROM meter_electricity_5min WHERE bucket_start >= ?1 AND bucket_start < ?2", (day_start, day_end))?;
+        tx.execute(
+            "DELETE FROM meter_electricity_5min WHERE bucket_start >= ?1 AND bucket_start < ?2",
+            (day_start, day_end),
+        )?;
         tx.execute(
             "DELETE FROM meter_gas_5min WHERE bucket_start >= ?1 AND bucket_start < ?2",
             (day_start, day_end - GAS_BOUNDARY_TOLERANCE_SECONDS),
@@ -444,7 +443,10 @@ pub fn write_day(
         for bucket in &data.meter_electricity_5min {
             if !in_day_range(bucket.bucket_start, day_start, day_end) {
                 if !quiet {
-                    log::warn!("meter_electricity_5min bucket {} outside [{day_start}, {day_end}); dropped", bucket.bucket_start);
+                    log::warn!(
+                        "meter_electricity_5min bucket {} outside [{day_start}, {day_end}); dropped",
+                        bucket.bucket_start
+                    );
                 }
                 continue;
             }
@@ -460,7 +462,8 @@ pub fn write_day(
         }
         drop(electricity_stmt);
 
-        let mut gas_stmt = tx.prepare_cached("INSERT OR REPLACE INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)")?;
+        let mut gas_stmt =
+            tx.prepare_cached("INSERT OR REPLACE INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)")?;
         let mut gas_previous_day_stmt =
             tx.prepare_cached("INSERT OR IGNORE INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)")?;
         for bucket in &data.meter_gas_5min {
@@ -612,7 +615,9 @@ mod tests {
         assert_eq!(count, 2, "one row per real day, stray boundary bucket must not add a third");
 
         let value: i64 = conn
-            .query_row("SELECT import_dm3 FROM meter_gas_5min WHERE bucket_start = ?1", [SECONDS_PER_DAY], |row| row.get(0))
+            .query_row("SELECT import_dm3 FROM meter_gas_5min WHERE bucket_start = ?1", [SECONDS_PER_DAY], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(value, 200, "day 1's real value must win, not day 0's stray one");
 
@@ -635,8 +640,14 @@ mod tests {
         // Day 0's own file ends with its 23:50 bucket: the capture closing
         // 23:55 only arrives after midnight.
         let day0_last = day1_start - 2 * METER_BUCKET_SECONDS;
-        write_day(&mut conn, 0, day1_start, &gas_only(vec![GasMeterBucket { bucket_start: day0_last, import_dm3: 100 }]), false)
-            .unwrap();
+        write_day(
+            &mut conn,
+            0,
+            day1_start,
+            &gas_only(vec![GasMeterBucket { bucket_start: day0_last, import_dm3: 100 }]),
+            false,
+        )
+        .unwrap();
 
         // Day 1's file repeats 23:50 (a different value here, only to show
         // it's ignored), adds the missing 23:55, and its own 00:00.
@@ -650,8 +661,14 @@ mod tests {
 
         // Rewriting day 0 on its own afterwards must keep the 23:55 that only
         // day 1's file could supply.
-        write_day(&mut conn, 0, day1_start, &gas_only(vec![GasMeterBucket { bucket_start: day0_last, import_dm3: 100 }]), false)
-            .unwrap();
+        write_day(
+            &mut conn,
+            0,
+            day1_start,
+            &gas_only(vec![GasMeterBucket { bucket_start: day0_last, import_dm3: 100 }]),
+            false,
+        )
+        .unwrap();
 
         let rows: Vec<(i64, i64)> = conn
             .prepare("SELECT bucket_start, import_dm3 FROM meter_gas_5min ORDER BY bucket_start")
@@ -709,8 +726,10 @@ mod tests {
     #[test]
     fn electricity_meter_buckets_nets_import_minus_export_per_tariff() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);")
-            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
+        )
+        .unwrap();
         let insert = |kind: &str, timestamp: i64, value: i64| {
             conn.execute("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)", (kind, timestamp, value))
                 .unwrap();
@@ -736,8 +755,10 @@ mod tests {
     #[test]
     fn electricity_meter_buckets_skips_a_bucket_where_one_tariff_has_no_net_value() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);")
-            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
+        )
+        .unwrap();
         let insert = |kind: &str, timestamp: i64, value: i64| {
             conn.execute("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)", (kind, timestamp, value))
                 .unwrap();
@@ -766,8 +787,10 @@ mod tests {
     #[test]
     fn quiet_only_suppresses_logging_never_changes_the_computed_data() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);")
-            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
+        )
+        .unwrap();
         let insert = |kind: &str, timestamp: i64, value: i64| {
             conn.execute("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)", (kind, timestamp, value))
                 .unwrap();
@@ -789,8 +812,10 @@ mod tests {
     #[test]
     fn electricity_meter_buckets_keeps_the_last_reading_per_five_minutes() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);")
-            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
+        )
+        .unwrap();
         let insert = |kind: &str, timestamp: i64, value: i64| {
             conn.execute("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)", (kind, timestamp, value))
                 .unwrap();
@@ -825,15 +850,20 @@ mod tests {
         // capture in the 07:15 bucket next to the 07:15:03 one, and leave
         // 07:20 empty.
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);")
-            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
+        )
+        .unwrap();
         let at = |minutes: i64, seconds: i64| 7 * 3_600 + minutes * 60 + seconds;
-        for (timestamp, dm3) in [(at(15, 3), 1000), (at(15, 3), 1000), (at(19, 59), 1010), (at(25, 8), 1013), (at(25, 8), 1013)] {
+        for (timestamp, dm3) in
+            [(at(15, 3), 1000), (at(15, 3), 1000), (at(19, 59), 1010), (at(25, 8), 1013), (at(25, 8), 1013)]
+        {
             conn.execute("INSERT INTO readings (type, timestamp, value) VALUES ('G-import', ?1, ?2)", (timestamp, dm3))
                 .unwrap();
         }
 
-        let buckets: Vec<(i64, i64)> = gas_meter_buckets(&conn).unwrap().iter().map(|b| (b.bucket_start, b.import_dm3)).collect();
+        let buckets: Vec<(i64, i64)> =
+            gas_meter_buckets(&conn).unwrap().iter().map(|b| (b.bucket_start, b.import_dm3)).collect();
 
         assert_eq!(buckets, vec![(at(10, 0), 1000), (at(15, 0), 1010), (at(20, 0), 1013)]);
     }
@@ -856,8 +886,10 @@ mod tests {
         // collapse to their last value before pairing, so this nets
         // cleanly with no mismatch at all.
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);")
-            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
+        )
+        .unwrap();
         let insert = |kind: &str, timestamp: i64, value: i64| {
             conn.execute("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)", (kind, timestamp, value))
                 .unwrap();
@@ -873,6 +905,10 @@ mod tests {
         insert("P-export", 4, 136);
 
         let net = net_series_sorted(&conn, "P-import", "P-export", false).unwrap();
-        assert_eq!(net, vec![(1, -135), (2, -133), (4, -136)], "timestamp 2 should net using the last export value, once");
+        assert_eq!(
+            net,
+            vec![(1, -135), (2, -133), (4, -136)],
+            "timestamp 2 should net using the last export value, once"
+        );
     }
 }

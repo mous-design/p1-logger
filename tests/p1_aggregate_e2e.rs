@@ -24,10 +24,7 @@ fn fresh_temp_dir(label: &str) -> PathBuf {
 }
 
 fn run_p1_aggregate(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_p1-aggregate"))
-        .args(args)
-        .output()
-        .expect("failed to spawn p1-aggregate binary")
+    Command::new(env!("CARGO_BIN_EXE_p1-aggregate")).args(args).output().expect("failed to spawn p1-aggregate binary")
 }
 
 #[test]
@@ -63,7 +60,11 @@ fn aggregates_and_archives_a_completed_day() {
     // also close the previous day's last 5-minute bucket, written as well.
     for table in ["power_1day", "meter_electricity_5min", "meter_gas_5min"] {
         let count: i64 = aggregates
-            .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE bucket_start >= ?1"), [LONG_PAST_DAY_START], |row| row.get(0))
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE bucket_start >= ?1"),
+                [LONG_PAST_DAY_START],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(count, 1, "expected exactly one row in {table} for the one day inserted");
     }

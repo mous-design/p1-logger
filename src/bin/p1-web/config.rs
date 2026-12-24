@@ -57,7 +57,9 @@ fn validate(tariffs: &[TariffPeriod]) -> Result<(), String> {
         return Err("\"tariffs\" is empty -- leave it out entirely to show no prices".to_string());
     };
     if let Some(from) = first.from {
-        return Err(format!("tariff period 1 must not have a \"from\" (it covers everything before its \"until\"), got {from}"));
+        return Err(format!(
+            "tariff period 1 must not have a \"from\" (it covers everything before its \"until\"), got {from}"
+        ));
     }
     if let Some(until) = last.until {
         return Err(format!(
