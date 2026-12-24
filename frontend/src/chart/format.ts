@@ -4,9 +4,11 @@ export type MilliUnit = "kW" | "kWh" | "m³";
  * parse path, see docs/adr/0003); this is the one place that turns one into its
  * display unit. Precision is a per-context choice (axis tick vs tooltip vs
  * headline number vs live reading), so callers pass it explicitly instead
- * of each redefining its own near-identical formatter. */
+ * of each redefining its own near-identical formatter. The space is a
+ * non-breaking one: Recharts would otherwise wrap a longer axis label like
+ * "-0.1 kWh" onto two lines. */
 export function formatMilli(value: number, unit: MilliUnit, decimals: number): string {
-  return `${(value / 1000).toFixed(decimals)} ${unit}`;
+  return `${(value / 1000).toFixed(decimals)}\u00a0${unit}`;
 }
 
 /** "0.20€" -- the euro sign after the amount, matching the summary lines it's
