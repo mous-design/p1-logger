@@ -21,8 +21,6 @@ pub struct PowerBucket {
 
 pub struct ElectricityMeterBucket {
     pub bucket_start: i64,
-    pub net_t1_wh: i64,
-    pub net_t2_wh: i64,
     pub import_t1_wh: i64,
     pub export_t1_wh: i64,
     pub import_t2_wh: i64,
@@ -73,11 +71,9 @@ fn dedup_last_per_timestamp(series: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
 
 /// Pairs up `import_kind`/`export_kind` rows sharing the same timestamp into
 /// a signed, timestamp-ordered net series (positive = import, negative =
-/// export). Used for net power (P-import/P-export) and, identically, for
-/// net electricity-meter consumption per tariff (E-import-T1/E-export-T1,
-/// and T2). Import and export power are almost never nonzero together (see
-/// docs/dsmr5.md for the rare exception), and registers only ever count up,
-/// so subtracting is correct for either pair.
+/// export). Used for net power (P-import/P-export). Import and export power
+/// are almost never nonzero together (see docs/dsmr5.md for the rare
+/// exception).
 /// Every valid telegram carries both fields of a pair with the same
 /// timestamp, so a value on one side with nothing on the other is
 /// unexpected.
@@ -190,22 +186,21 @@ fn last_value_per_bucket(series: Vec<(i64, i64)>, bucket_size: i64) -> HashMap<i
 }
 
 fn electricity_meter_buckets(conn: &Connection, quiet: bool) -> Result<Vec<ElectricityMeterBucket>> {
-    let last_per_bucket = |series| last_value_per_bucket(series, METER_BUCKET_SECONDS);
-    let net_t1 = last_per_bucket(net_series_sorted(conn, "E-import-T1", "E-export-T1", quiet)?);
-    let net_t2 = last_per_bucket(net_series_sorted(conn, "E-import-T2", "E-export-T2", quiet)?);
-    let register = |kind: &str| -> Result<HashMap<i64, i64>> { Ok(last_per_bucket(read_series_sorted(conn, kind)?)) };
+    let register = |kind: &str| -> Result<HashMap<i64, i64>> {
+        Ok(last_value_per_bucket(read_series_sorted(conn, kind)?, METER_BUCKET_SECONDS))
+    };
     let import_t1 = register("E-import-T1")?;
     let export_t1 = register("E-export-T1")?;
     let import_t2 = register("E-import-T2")?;
     let export_t2 = register("E-export-T2")?;
 
-    // Union of both bucket-sets: T1 and T2 normally cover the same buckets
-    // (one telegram contributes to both every time), but a bucket where
-    // every reading on one side failed to pair (see `net_series_sorted`)
-    // would leave that bucket missing from just one of the two maps -- so
-    // every bucket that appears in *either* needs to be considered, not just
-    // one's own.
-    let mut bucket_starts: Vec<i64> = net_t1.keys().chain(net_t2.keys()).copied().collect();
+    // Every telegram holds all four registers, so they normally cover the
+    // same buckets. Taking the buckets of all four lets one that misses a
+    // register leave a warning, instead of disappearing silently.
+    let mut bucket_starts: Vec<i64> = [&import_t1, &export_t1, &import_t2, &export_t2]
+        .into_iter()
+        .flat_map(|values| values.keys().copied())
+        .collect();
     bucket_starts.sort_unstable();
     bucket_starts.dedup();
 
@@ -213,29 +208,20 @@ fn electricity_meter_buckets(conn: &Connection, quiet: bool) -> Result<Vec<Elect
         .into_iter()
         .filter_map(|bucket_start| {
             let at = |values: &HashMap<i64, i64>| values.get(&bucket_start).copied();
-            // A net value implies both of its registers (it's computed from
-            // them), so in practice only a missing net ever triggers this.
-            match (at(&net_t1), at(&net_t2), at(&import_t1), at(&export_t1), at(&import_t2), at(&export_t2)) {
-                (
-                    Some(net_t1_wh),
-                    Some(net_t2_wh),
-                    Some(import_t1_wh),
-                    Some(export_t1_wh),
-                    Some(import_t2_wh),
-                    Some(export_t2_wh),
-                ) => Some(ElectricityMeterBucket {
-                    bucket_start,
-                    net_t1_wh,
-                    net_t2_wh,
-                    import_t1_wh,
-                    export_t1_wh,
-                    import_t2_wh,
-                    export_t2_wh,
-                }),
+            match (at(&import_t1), at(&export_t1), at(&import_t2), at(&export_t2)) {
+                (Some(import_t1_wh), Some(export_t1_wh), Some(import_t2_wh), Some(export_t2_wh)) => {
+                    Some(ElectricityMeterBucket {
+                        bucket_start,
+                        import_t1_wh,
+                        export_t1_wh,
+                        import_t2_wh,
+                        export_t2_wh,
+                    })
+                }
                 _ => {
                     if !quiet {
                         log::warn!(
-                            "bucket {bucket_start} is missing net T1 or net T2 electricity consumption; \
+                            "bucket {bucket_start} is missing one or more electricity registers; \
                              skipped from meter_electricity_5min aggregates"
                         );
                     }
@@ -303,8 +289,6 @@ pub fn open_aggregates_db(path: &Path) -> Result<Connection> {
         );
         CREATE TABLE IF NOT EXISTS meter_electricity_5min (
             bucket_start INTEGER NOT NULL PRIMARY KEY,
-            net_t1_wh INTEGER NOT NULL,
-            net_t2_wh INTEGER NOT NULL,
             import_t1_wh INTEGER NOT NULL,
             export_t1_wh INTEGER NOT NULL,
             import_t2_wh INTEGER NOT NULL,
@@ -437,8 +421,8 @@ pub fn write_day(
 
         let mut electricity_stmt = tx.prepare_cached(
             "INSERT INTO meter_electricity_5min \
-             (bucket_start, net_t1_wh, net_t2_wh, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (bucket_start, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for bucket in &data.meter_electricity_5min {
             if !in_day_range(bucket.bucket_start, day_start, day_end) {
@@ -452,8 +436,6 @@ pub fn write_day(
             }
             electricity_stmt.execute((
                 bucket.bucket_start,
-                bucket.net_t1_wh,
-                bucket.net_t2_wh,
                 bucket.import_t1_wh,
                 bucket.export_t1_wh,
                 bucket.import_t2_wh,
@@ -724,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn electricity_meter_buckets_nets_import_minus_export_per_tariff() {
+    fn electricity_meter_buckets_holds_the_four_registers() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
@@ -744,8 +726,6 @@ mod tests {
 
         assert_eq!(buckets.len(), 1);
         assert_eq!(buckets[0].bucket_start, 0);
-        assert_eq!(buckets[0].net_t1_wh, 90, "100 import - 10 export");
-        assert_eq!(buckets[0].net_t2_wh, 180, "200 import - 20 export");
         assert_eq!(buckets[0].import_t1_wh, 100);
         assert_eq!(buckets[0].export_t1_wh, 10);
         assert_eq!(buckets[0].import_t2_wh, 200);
@@ -753,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn electricity_meter_buckets_skips_a_bucket_where_one_tariff_has_no_net_value() {
+    fn electricity_meter_buckets_skips_a_bucket_that_misses_a_register() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
@@ -764,23 +744,21 @@ mod tests {
                 .unwrap();
         };
 
-        // Bucket 0: both tariffs pair up fully -- should produce a bucket.
+        // Bucket 0: all four registers.
         insert("E-import-T1", 0, 100);
         insert("E-export-T1", 0, 10);
         insert("E-import-T2", 0, 200);
         insert("E-export-T2", 0, 20);
 
-        // Next bucket: T1 pairs fine, but E-export-T2 is missing entirely
-        // for this bucket, so net_series_sorted can't pair *any* T2 reading
-        // here -- net_t2 ends up with no entry for this bucket at all, so
-        // the whole bucket must be skipped, not just T2's half of it.
+        // Next bucket: without E-export-T2 the whole bucket must be skipped,
+        // not just T2's half of it.
         insert("E-import-T1", METER_BUCKET_SECONDS, 101);
         insert("E-export-T1", METER_BUCKET_SECONDS, 11);
         insert("E-import-T2", METER_BUCKET_SECONDS, 201);
 
         let buckets = electricity_meter_buckets(&conn, false).unwrap();
 
-        assert_eq!(buckets.len(), 1, "the bucket missing a net T2 value must be skipped");
+        assert_eq!(buckets.len(), 1, "the bucket without E-export-T2 must be skipped");
         assert_eq!(buckets[0].bucket_start, 0);
     }
 
@@ -820,7 +798,9 @@ mod tests {
             conn.execute("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)", (kind, timestamp, value))
                 .unwrap();
         };
-        for (timestamp, import_t1) in [(0, 100), (299, 105), (300, 106), (599, 110)] {
+        // The last import and export of a bucket needn't share a timestamp.
+        insert("E-import-T1", 298, 104);
+        for (timestamp, import_t1) in [(0, 100), (297, 103), (300, 106), (599, 110)] {
             insert("E-import-T1", timestamp, import_t1);
             insert("E-export-T1", timestamp, 0);
             insert("E-import-T2", timestamp, 0);
@@ -829,8 +809,8 @@ mod tests {
 
         let buckets = electricity_meter_buckets(&conn, false).unwrap();
 
-        let starts_and_values: Vec<(i64, i64)> = buckets.iter().map(|b| (b.bucket_start, b.net_t1_wh)).collect();
-        assert_eq!(starts_and_values, vec![(0, 105), (300, 110)]);
+        let starts_and_values: Vec<(i64, i64)> = buckets.iter().map(|b| (b.bucket_start, b.import_t1_wh)).collect();
+        assert_eq!(starts_and_values, vec![(0, 104), (300, 110)]);
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { PeriodSelector } from "./PeriodSelector";
 import { PowerChart } from "./PowerChart";
 import { formatHeader } from "../chart/ticks";
 import { useSeries } from "../hooks/useSeries";
+import { nowSeconds } from "../localTime";
 import { detailPath, parsePeriodAnchor } from "../url";
 import type { Metric, Period } from "../types";
 
@@ -24,8 +25,12 @@ export function DetailView({ initialMetric, onBack }: DetailViewProps) {
   // just `?period=`) -- not an all-or-nothing parse.
   const urlState = parsePeriodAnchor(window.location.search);
   const [period, setPeriod] = useState<Period>(() => urlState.period ?? "day");
-  const [anchor, setAnchor] = useState(() => urlState.anchor ?? Math.floor(Date.now() / 1000));
+  const [anchor, setAnchor] = useState(() => urlState.anchor ?? nowSeconds());
   const { data, loading, error } = useSeries(initialMetric, period, anchor);
+
+  // While loading and after an error, `data` still belongs to the previous
+  // selection.
+  const bounds = loading || error ? null : data;
 
   // Keeps the URL a true reflection of what's on screen, not just the
   // metric -- replaceState (not pushState) so clicking through periods
@@ -46,6 +51,7 @@ export function DetailView({ initialMetric, onBack }: DetailViewProps) {
             <PeriodSelector
               period={period}
               anchor={anchor}
+              bounds={bounds}
               onSelect={(nextPeriod, nextAnchor) => {
                 setPeriod(nextPeriod);
                 setAnchor(nextAnchor);
@@ -57,24 +63,8 @@ export function DetailView({ initialMetric, onBack }: DetailViewProps) {
           {loading && <p>Laden…</p>}
           {error && <p>Fout: {error}</p>}
           {data?.metric === "power" && <PowerChart period={data.period} start={data.start} end={data.end} points={data.points} />}
-          {data?.metric === "electricity" && (
-            <ElectricityChart
-              period={data.period}
-              start={data.start}
-              end={data.end}
-              baseline={data.baseline}
-              points={data.points}
-            />
-          )}
-          {data?.metric === "gas" && (
-            <GasChart
-              period={data.period}
-              start={data.start}
-              end={data.end}
-              baseline={data.baseline}
-              points={data.points}
-            />
-          )}
+          {data?.metric === "electricity" && <ElectricityChart series={data} />}
+          {data?.metric === "gas" && <GasChart series={data} />}
         </div>
       </div>
     </div>

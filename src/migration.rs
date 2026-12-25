@@ -1,32 +1,114 @@
 //! Upgrades `aggregates.sqlite3` files written by older releases.
+//!
+//! To add a migration, add it to const `MIGRATIONS`. `run` makes the backup.
 
 use crate::aggregate::{self, ElectricityMeterBucket};
 use crate::db;
 use rusqlite::{Connection, OptionalExtension, Result, Transaction};
-use std::path::Path;
+use std::error::Error;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 
 const SECONDS_PER_HOUR: i64 = 3_600;
 const SECONDS_PER_DAY: i64 = 86_400;
+
+type UpgradeResult = Result<(), Box<dyn Error>>;
+
+struct Migration {
+    /// Whether the database still has the old layout.
+    is_needed: fn(&Connection) -> Result<bool>,
+    apply: fn(&mut Connection, &Path) -> UpgradeResult,
+}
+
+/// In the order they have to run. The net columns go first, because the hourly
+/// migration stores 5-minute buckets: the old columns are NOT NULL, so an
+/// insert without them fails.
+const MIGRATIONS: [Migration; 2] = [
+    Migration { is_needed: has_net_electricity_columns, apply: drop_net_electricity_columns },
+    Migration { is_needed: has_hourly_meter_tables, apply: move_hourly_meter_tables },
+];
+
+/// Upgrades the database of any older release to the current layout, after
+/// making a backup of it. Does nothing if it already has that layout. Call it
+/// before anything else uses the database. Safe to interrupt: the next run
+/// picks up where it stopped.
+///
+/// `data_dir` holds the raw day-files, which can supply more detail than the
+/// old aggregates have.
+pub fn run(conn: &mut Connection, data_dir: &Path) -> UpgradeResult {
+    for migration in MIGRATIONS {
+        if (migration.is_needed)(conn)? {
+            back_up(conn, data_dir)?;
+            (migration.apply)(conn, data_dir)?;
+        }
+    }
+    Ok(())
+}
+
+fn backup_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(concat!("aggregates-before-", env!("CARGO_PKG_VERSION"), ".sqlite3"))
+}
+
+/// Copies the database to `backup_path`. A backup that is already there stays:
+/// an earlier migration made it, in this run or in one that got interrupted,
+/// so it holds the original.
+fn back_up(conn: &Connection, data_dir: &Path) -> UpgradeResult {
+    let backup = backup_path(data_dir);
+    if backup.try_exists()? {
+        log::info!("upgrade: keeping the backup that is already there, {}", backup.display());
+        return Ok(());
+    }
+    // Under another name until it is complete, so that half a copy is never
+    // taken for a backup.
+    let unfinished = backup.with_extension("tmp");
+    if unfinished.try_exists()? {
+        fs::remove_file(&unfinished)?;
+    }
+    // Not a file copy: that would miss what is still in the -wal file.
+    conn.execute("VACUUM INTO ?1", [unfinished.to_str().ok_or("data-dir path isn't valid UTF-8")?])?;
+    File::open(&unfinished)?.sync_all()?;
+    fs::rename(&unfinished, &backup)?;
+    log::info!("upgrade: made a backup, {}", backup.display());
+    Ok(())
+}
+
+fn has_net_electricity_columns(conn: &Connection) -> Result<bool> {
+    column_exists(conn, "meter_electricity_5min", "net_t1_wh")
+}
+
+/// Up to 0.3.1 `meter_electricity_5min` also held the net registers, which
+/// are import minus export and so said nothing new.
+fn drop_net_electricity_columns(conn: &mut Connection, _data_dir: &Path) -> UpgradeResult {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE meter_electricity_5min DROP COLUMN net_t1_wh;
+         ALTER TABLE meter_electricity_5min DROP COLUMN net_t2_wh;",
+    )?;
+    tx.commit()?;
+    log::info!("upgrade: dropped the net columns from meter_electricity_5min");
+    Ok(())
+}
+
+fn has_hourly_meter_tables(conn: &Connection) -> Result<bool> {
+    Ok(table_exists(conn, "meter_electricity")? || table_exists(conn, "meter_gas")?)
+}
 
 /// Up to 0.2.0 the meter registers were stored per hour, in
 /// `meter_electricity` and `meter_gas`. Brings that history into the 5-minute
 /// tables, with the most detail still available, and drops the old tables:
 ///
-/// 1. Days whose raw day-file is still in `processed_dir` are aggregated
-///    again, at full detail.
+/// 1. Days that still have a raw day-file are aggregated again, at full
+///    detail. That includes the days waiting to be aggregated for the first
+///    time: `estimate_registers` needs newer registers to count back from.
 /// 2. The hours that are left are converted, one bucket per hour.
 ///
-/// Call it after the current day-files are aggregated: `estimate_registers`
-/// needs newer registers to count back from. Safe to interrupt, since every
-/// run only picks up the hours that aren't in the 5-minute tables yet.
-pub fn move_hourly_meter_tables(conn: &mut Connection, processed_dir: &Path) -> Result<()> {
+/// Every run only picks up the hours that aren't in the 5-minute tables yet.
+fn move_hourly_meter_tables(conn: &mut Connection, data_dir: &Path) -> UpgradeResult {
     let has_electricity = table_exists(conn, "meter_electricity")?;
     let has_gas = table_exists(conn, "meter_gas")?;
-    if !has_electricity && !has_gas {
-        return Ok(());
-    }
 
-    let mut days = Vec::new();
+    let mut days: Vec<i64> =
+        db::day_files(data_dir)?.into_iter().map(|(day_start, _)| day_start / SECONDS_PER_DAY).collect();
     if has_electricity {
         days.extend(uncovered_days(conn, "meter_electricity")?);
     }
@@ -36,7 +118,7 @@ pub fn move_hourly_meter_tables(conn: &mut Connection, processed_dir: &Path) -> 
     days.sort_unstable();
     days.dedup();
     for day in days {
-        aggregate_archived_day(conn, processed_dir, day);
+        aggregate_raw_day(conn, data_dir, day);
     }
 
     let tx = conn.transaction()?;
@@ -48,7 +130,7 @@ pub fn move_hourly_meter_tables(conn: &mut Connection, processed_dir: &Path) -> 
         convert_gas(&tx)?;
         tx.execute_batch("DROP TABLE meter_gas")?;
     }
-    tx.commit()
+    Ok(tx.commit()?)
 }
 
 /// Selects the hours of an old table that its 5-minute table doesn't have.
@@ -68,13 +150,15 @@ fn uncovered_days(conn: &Connection, hourly: &str) -> Result<Vec<i64>> {
 
 /// A day that can't be read is logged and left for the conversion: its hourly
 /// values are still there, so one bad day-file must not block the upgrade.
-fn aggregate_archived_day(conn: &mut Connection, processed_dir: &Path, day: i64) {
-    let path = db::day_file_path(processed_dir, day);
-    if !path.exists() {
+fn aggregate_raw_day(conn: &mut Connection, data_dir: &Path, day: i64) {
+    // The archive first: if a day has both, the other file only holds late
+    // readings.
+    let candidates = [db::processed_dir(data_dir), data_dir.to_path_buf()].map(|dir| db::day_file_path(&dir, day));
+    let Some(path) = candidates.into_iter().find(|path| path.exists()) else {
         return;
-    }
+    };
     let day_start = day * SECONDS_PER_DAY;
-    // Quiet: this day's anomalies were already logged when it was archived.
+    // Quiet: a day's anomalies are logged once, when it is archived.
     let result = Connection::open(&path)
         .and_then(|raw_conn| aggregate::compute_day(&raw_conn, true))
         .and_then(|data| aggregate::write_day(conn, day_start, day_start + SECONDS_PER_DAY, &data, true));
@@ -89,8 +173,7 @@ fn aggregate_archived_day(conn: &mut Connection, processed_dir: &Path, day: i64)
 fn convert_electricity(tx: &Transaction) -> Result<()> {
     // 0.1.0 had no import and export registers, and 0.2.0 left them NULL for
     // the hours recorded before it.
-    let has_registers =
-        tx.prepare("SELECT 1 FROM pragma_table_info('meter_electricity') WHERE name = 'import_t1_wh'")?.exists([])?;
+    let has_registers = column_exists(tx, "meter_electricity", "import_t1_wh")?;
     let registers =
         if has_registers { "import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh" } else { "NULL, NULL, NULL, NULL" };
     // Newest first, so that each estimate can count back from the hour after it.
@@ -104,22 +187,13 @@ fn convert_electricity(tx: &Transaction) -> Result<()> {
     let (mut converted, mut estimated) = (0, 0);
     while let Some(row) = rows.next()? {
         let bucket_start = row.get::<_, i64>(0)? + 55 * 60;
-        let (net_t1_wh, net_t2_wh) = (row.get(1)?, row.get(2)?);
         let bucket = match (row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?) {
             (Some(import_t1_wh), Some(export_t1_wh), Some(import_t2_wh), Some(export_t2_wh)) => {
-                ElectricityMeterBucket {
-                    bucket_start,
-                    net_t1_wh,
-                    net_t2_wh,
-                    import_t1_wh,
-                    export_t1_wh,
-                    import_t2_wh,
-                    export_t2_wh,
-                }
+                ElectricityMeterBucket { bucket_start, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh }
             }
             _ => {
                 estimated += 1;
-                estimate_registers(bucket_start, net_t1_wh, net_t2_wh, next_bucket(tx, bucket_start)?)
+                estimate_registers(bucket_start, row.get(1)?, row.get(2)?, next_bucket(tx, bucket_start)?)
             }
         };
         insert_electricity(tx, &bucket)?;
@@ -153,8 +227,8 @@ fn estimate_registers(
 ) -> ElectricityMeterBucket {
     let (import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh) = match next {
         Some(next) => {
-            let used_t1 = next.net_t1_wh - net_t1_wh;
-            let used_t2 = next.net_t2_wh - net_t2_wh;
+            let used_t1 = (next.import_t1_wh - next.export_t1_wh) - net_t1_wh;
+            let used_t2 = (next.import_t2_wh - next.export_t2_wh) - net_t2_wh;
             (
                 next.import_t1_wh - used_t1.max(0),
                 next.export_t1_wh - (-used_t1).max(0),
@@ -164,31 +238,21 @@ fn estimate_registers(
         }
         None => (net_t1_wh.max(0), (-net_t1_wh).max(0), net_t2_wh.max(0), (-net_t2_wh).max(0)),
     };
-    ElectricityMeterBucket {
-        bucket_start,
-        net_t1_wh,
-        net_t2_wh,
-        import_t1_wh,
-        export_t1_wh,
-        import_t2_wh,
-        export_t2_wh,
-    }
+    ElectricityMeterBucket { bucket_start, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh }
 }
 
 fn next_bucket(tx: &Transaction, bucket_start: i64) -> Result<Option<ElectricityMeterBucket>> {
     tx.prepare_cached(
-        "SELECT bucket_start, net_t1_wh, net_t2_wh, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh
+        "SELECT bucket_start, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh
          FROM meter_electricity_5min WHERE bucket_start > ?1 ORDER BY bucket_start LIMIT 1",
     )?
     .query_row([bucket_start], |row| {
         Ok(ElectricityMeterBucket {
             bucket_start: row.get(0)?,
-            net_t1_wh: row.get(1)?,
-            net_t2_wh: row.get(2)?,
-            import_t1_wh: row.get(3)?,
-            export_t1_wh: row.get(4)?,
-            import_t2_wh: row.get(5)?,
-            export_t2_wh: row.get(6)?,
+            import_t1_wh: row.get(1)?,
+            export_t1_wh: row.get(2)?,
+            import_t2_wh: row.get(3)?,
+            export_t2_wh: row.get(4)?,
         })
     })
     .optional()
@@ -197,13 +261,11 @@ fn next_bucket(tx: &Transaction, bucket_start: i64) -> Result<Option<Electricity
 fn insert_electricity(tx: &Transaction, bucket: &ElectricityMeterBucket) -> Result<()> {
     tx.prepare_cached(
         "INSERT INTO meter_electricity_5min
-         (bucket_start, net_t1_wh, net_t2_wh, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         (bucket_start, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?
     .execute((
         bucket.bucket_start,
-        bucket.net_t1_wh,
-        bucket.net_t2_wh,
         bucket.import_t1_wh,
         bucket.export_t1_wh,
         bucket.import_t2_wh,
@@ -232,6 +294,10 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
     conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?.exists([table])
 }
 
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?.exists([table, column])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,27 +311,48 @@ mod tests {
             import_t1_wh INTEGER, export_t1_wh INTEGER, import_t2_wh INTEGER, export_t2_wh INTEGER);
         CREATE TABLE meter_gas (bucket_start INTEGER NOT NULL PRIMARY KEY, import_dm3 INTEGER NOT NULL);";
 
-    /// An aggregates file in an empty directory, which also serves as
-    /// `processed_dir`, with an older release's tables and rows added.
+    const DATABASE_0_3_1: &str = "
+        DROP TABLE meter_electricity_5min;
+        CREATE TABLE meter_electricity_5min (bucket_start INTEGER NOT NULL PRIMARY KEY,
+            net_t1_wh INTEGER NOT NULL, net_t2_wh INTEGER NOT NULL,
+            import_t1_wh INTEGER NOT NULL, export_t1_wh INTEGER NOT NULL,
+            import_t2_wh INTEGER NOT NULL, export_t2_wh INTEGER NOT NULL);
+        INSERT INTO meter_electricity_5min VALUES (0, 10, 20, 11, 1, 22, 2), (300, 30, 40, 31, 1, 42, 2);";
+
+    /// An aggregates file in an otherwise empty data-dir, with an older
+    /// release's tables and rows added.
     fn old_database(label: &str, sql: &str) -> (PathBuf, Connection) {
         let dir = std::env::temp_dir().join(format!("p1-migration-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let conn = open_aggregates_db(&dir.join("aggregates.sqlite3")).unwrap();
         conn.execute_batch(sql).unwrap();
         (dir, conn)
     }
 
-    /// Every row as (bucket_start, net T1, import T1, export T1).
-    fn t1_rows(conn: &Connection) -> Vec<(i64, i64, i64, i64)> {
-        conn.prepare(
-            "SELECT bucket_start, net_t1_wh, import_t1_wh, export_t1_wh FROM meter_electricity_5min ORDER BY 1",
-        )
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-        .unwrap()
-        .collect::<Result<_>>()
-        .unwrap()
+    /// Every row as (bucket_start, import T1, export T1).
+    fn t1_rows(conn: &Connection) -> Vec<(i64, i64, i64)> {
+        conn.prepare("SELECT bucket_start, import_t1_wh, export_t1_wh FROM meter_electricity_5min ORDER BY 1")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap()
+    }
+
+    /// A raw day-file in `dir` with these (timestamp, import T1, export T1).
+    fn write_day_file(dir: &Path, t1_registers: &[(i64, i64, i64)]) {
+        let mut store = db::RawStore::new(dir.to_path_buf());
+        for &(timestamp, import_t1, export_t1) in t1_registers {
+            let record = |kind, value| Record { kind, timestamp, value };
+            let records = vec![
+                record("E-import-T1", import_t1),
+                record("E-export-T1", export_t1),
+                record("E-import-T2", 0),
+                record("E-export-T2", 0),
+            ];
+            store.insert(&Telegram { timestamp, records }).unwrap();
+        }
     }
 
     fn gas_rows(conn: &Connection) -> Vec<(i64, i64)> {
@@ -282,6 +369,66 @@ mod tests {
     }
 
     #[test]
+    fn leaves_a_current_database_alone_without_a_backup() {
+        let (dir, mut conn) = old_database("current", "INSERT INTO meter_electricity_5min VALUES (0, 11, 1, 22, 2);");
+
+        run(&mut conn, &dir).unwrap();
+        assert_eq!(t1_rows(&conn), vec![(0, 11, 1)]);
+        assert!(!backup_path(&dir).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn backs_up_the_original_before_an_upgrade() {
+        let (dir, mut conn) = old_database("backup", DATABASE_0_3_1);
+        // Left behind by a backup that got interrupted.
+        fs::write(backup_path(&dir).with_extension("tmp"), b"half a copy").unwrap();
+
+        run(&mut conn, &dir).unwrap();
+        let backup = Connection::open(backup_path(&dir)).unwrap();
+        assert!(column_exists(&backup, "meter_electricity_5min", "net_t1_wh").unwrap());
+        assert_eq!(t1_rows(&backup), vec![(0, 11, 1), (300, 31, 1)]);
+        assert!(!backup_path(&dir).with_extension("tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_the_backup_of_an_interrupted_upgrade() {
+        let (dir, mut conn) = old_database("backup-kept", DATABASE_0_3_1);
+        fs::write(backup_path(&dir), b"the original").unwrap();
+
+        run(&mut conn, &dir).unwrap();
+        assert_eq!(fs::read(backup_path(&dir)).unwrap(), b"the original");
+        assert_eq!(t1_rows(&conn).len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changes_nothing_if_the_backup_fails() {
+        let (dir, mut conn) = old_database("backup-fails", DATABASE_0_3_1);
+        // A directory in the way of the copy.
+        fs::create_dir(backup_path(&dir).with_extension("tmp")).unwrap();
+
+        run(&mut conn, &dir).expect_err("an upgrade without a backup must not start");
+        assert!(column_exists(&conn, "meter_electricity_5min", "net_t1_wh").unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drops_the_net_columns_and_keeps_the_registers() {
+        let (dir, mut conn) = old_database("net-columns", DATABASE_0_3_1);
+
+        run(&mut conn, &dir).unwrap();
+        assert!(!column_exists(&conn, "meter_electricity_5min", "net_t1_wh").unwrap());
+        assert!(!column_exists(&conn, "meter_electricity_5min", "net_t2_wh").unwrap());
+        assert_eq!(t1_rows(&conn), vec![(0, 11, 1), (300, 31, 1)]);
+
+        run(&mut conn, &dir).expect("nothing left to do on the next run");
+        assert_eq!(t1_rows(&conn).len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn converts_complete_hours_as_they_are() {
         let (dir, mut conn) = old_database(
             "complete",
@@ -292,14 +439,15 @@ mod tests {
             ),
         );
 
-        move_hourly_meter_tables(&mut conn, &dir).unwrap();
-        assert_eq!(t1_rows(&conn), vec![(3_300, 10, 11, 1), (6_900, 30, 31, 1)]);
+        run(&mut conn, &dir).unwrap();
+        assert_eq!(t1_rows(&conn), vec![(3_300, 11, 1), (6_900, 31, 1)]);
         assert_eq!(gas_rows(&conn), vec![(3_000, 100), (6_600, 200)]);
         assert_old_tables_gone(&conn);
 
-        move_hourly_meter_tables(&mut conn, &dir).expect("nothing left to do on the next run");
+        run(&mut conn, &dir).expect("nothing left to do on the next run");
         assert_eq!(t1_rows(&conn).len(), 2);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(table_exists(&Connection::open(backup_path(&dir)).unwrap(), "meter_electricity").unwrap());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -313,10 +461,10 @@ mod tests {
             ),
         );
 
-        move_hourly_meter_tables(&mut conn, &dir).unwrap();
+        run(&mut conn, &dir).unwrap();
         assert_eq!(gas_rows(&conn), vec![(3_000, 100), (3_900, 150), (6_900, 201)]);
         assert_old_tables_gone(&conn);
-        std::fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -327,22 +475,35 @@ mod tests {
             &format!(
                 "{TABLES_0_2_0}
                  INSERT INTO meter_electricity (bucket_start, net_t1_wh, net_t2_wh) VALUES (0, 100, 0), (3600, 130, 0), (7200, 110, 0);
-                 INSERT INTO meter_electricity_5min VALUES (10800, 115, 0, 5115, 5000, 0, 0);"
+                 INSERT INTO meter_electricity_5min VALUES (10800, 5115, 5000, 0, 0);"
             ),
         );
 
-        move_hourly_meter_tables(&mut conn, &dir).unwrap();
+        run(&mut conn, &dir).unwrap();
         assert_eq!(
             t1_rows(&conn),
-            vec![
-                (3_300, 100, 5_080, 4_980),
-                (6_900, 130, 5_110, 4_980),
-                (10_500, 110, 5_110, 5_000),
-                (10_800, 115, 5_115, 5_000)
-            ]
+            vec![(3_300, 5_080, 4_980), (6_900, 5_110, 4_980), (10_500, 5_110, 5_000), (10_800, 5_115, 5_000)]
         );
         assert_old_tables_gone(&conn);
-        std::fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn estimates_back_from_a_day_that_is_still_waiting_to_be_aggregated() {
+        let (dir, mut conn) = old_database(
+            "waiting",
+            &format!(
+                "{TABLES_0_2_0}
+                 INSERT INTO meter_electricity (bucket_start, net_t1_wh, net_t2_wh) VALUES (0, 100, 0);"
+            ),
+        );
+        // Net T1 goes 100 -> 115 (+15: import).
+        write_day_file(&dir, &[(SECONDS_PER_DAY, 5_115, 5_000)]);
+
+        run(&mut conn, &dir).unwrap();
+        assert_eq!(t1_rows(&conn), vec![(3_300, 5_100, 5_000), (SECONDS_PER_DAY, 5_115, 5_000)]);
+        assert_old_tables_gone(&conn);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -355,10 +516,10 @@ mod tests {
              INSERT INTO meter_electricity VALUES (0, -40, 0);",
         );
 
-        move_hourly_meter_tables(&mut conn, &dir).unwrap();
-        assert_eq!(t1_rows(&conn), vec![(3_300, -40, 0, 40)]);
+        run(&mut conn, &dir).unwrap();
+        assert_eq!(t1_rows(&conn), vec![(3_300, 0, 40)]);
         assert_old_tables_gone(&conn);
-        std::fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -371,24 +532,15 @@ mod tests {
             ),
         );
         // Day 0 still has its day-file, day 1 has a broken one.
-        let mut store = db::RawStore::new(dir.clone());
-        for timestamp in [0, 300] {
-            let record = |kind, value| Record { kind, timestamp, value };
-            let records = vec![
-                record("E-import-T1", 7 + timestamp),
-                record("E-export-T1", 2),
-                record("E-import-T2", 0),
-                record("E-export-T2", 0),
-            ];
-            store.insert(&Telegram { timestamp, records }).unwrap();
-        }
-        drop(store);
-        std::fs::write(db::day_file_path(&dir, 1), b"not a database").unwrap();
+        let processed_dir = db::processed_dir(&dir);
+        fs::create_dir(&processed_dir).unwrap();
+        write_day_file(&processed_dir, &[(0, 7, 2), (300, 307, 2)]);
+        fs::write(db::day_file_path(&processed_dir, 1), b"not a database").unwrap();
 
-        move_hourly_meter_tables(&mut conn, &dir).unwrap();
-        assert_eq!(t1_rows(&conn), vec![(0, 5, 7, 2), (300, 305, 307, 2), (SECONDS_PER_DAY + 3_300, 9, 9, 0)]);
+        run(&mut conn, &dir).unwrap();
+        assert_eq!(t1_rows(&conn), vec![(0, 7, 2), (300, 307, 2), (SECONDS_PER_DAY + 3_300, 9, 0)]);
         assert_old_tables_gone(&conn);
-        assert!(db::day_file_path(&dir, 0).exists(), "the archive itself stays where it is");
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(db::day_file_path(&processed_dir, 0).exists(), "the archive itself stays where it is");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

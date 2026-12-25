@@ -8,10 +8,10 @@ How `p1-aggregate` turns raw day-files into the tables in `aggregates.sqlite3`. 
 |---|---|---|
 | `power_1min` | 1 minute | Minimum, average and maximum net power |
 | `power_1day` | 1 UTC day | Minimum, average and maximum net power |
-| `meter_electricity_5min` | 5 minutes | Last value of the net T1 and T2 registers and of the four separate import and export registers |
+| `meter_electricity_5min` | 5 minutes | Last value of the four registers: import and export, T1 and T2 |
 | `meter_gas_5min` | 5 minutes | Gas register at the end of the bucket |
 
-Why these resolutions: [ADR 0005](adr/0005-five-minute-meter-buckets.md). Why net and separate values: [ADR 0004](adr/0004-net-power-separate-registers.md).
+Why these resolutions: [ADR 0005](adr/0005-five-minute-meter-buckets.md). Why net power but separate registers: [ADR 0004](adr/0004-net-power-separate-registers.md).
 
 History from before 0.3.0 may have only one bucket per hour in the two `meter_` tables: their day-file was already pruned when [`src/migration.rs`](../src/migration.rs) upgraded the hourly tables of older releases.
 
@@ -32,7 +32,8 @@ If a telegram is stored for a day that is already in `processed/`, `p1-logger` s
 ## Power and electricity
 
 - If a type has several readings with the same timestamp, the last one counts. See [skipped and doubled seconds](dsmr5.md#skipped-and-doubled-seconds).
-- Import and export are paired by timestamp. A reading without its counterpart is left out of the net values and logged once, when the day is completed.
+- Import and export power are paired by timestamp. A reading without its counterpart is left out of the net values and logged once, when the day is completed.
+- An electricity bucket needs all four registers, but their last readings may have different timestamps. A bucket that misses a register is left out and logged once, when the day is completed.
 
 ## Gas
 

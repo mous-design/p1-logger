@@ -25,7 +25,7 @@ The meter's two tariff registers for electricity: T1 is low (off-peak), T2 is no
 _Avoid_: Night/day tariff
 
 **Register**:
-A cumulative counter in the meter that only goes up, such as import T1 or gas. Usage is the difference between two register values.
+A cumulative counter in the meter that only goes up, such as import T1 or gas.
 _Avoid_: Total, meter reading
 
 **Gas capture**:
@@ -50,7 +50,23 @@ _Avoid_: Interval, slot
 Import minus export at one moment, in watts. Positive means taking from the grid, negative means delivering to it.
 _Avoid_: Consumption, usage, balance
 
+**Baseline**:
+The last recorded register values before a period starts, from which the usage in its first bucket is counted.
+_Avoid_: Start value, offset
+
 ## Energy use and cost
+
+**Period**:
+A calendar day, week, month or year, or five consecutive calendar years, in the meter's local time, that a chart covers. Its length varies: a day on which the clocks change has 23 or 25 hours.
+_Avoid_: Range, window, tariff period (which is about prices)
+
+**Usage**:
+How much a register went up during a bucket or period. Import and export each have their own.
+_Avoid_: Consumption, delta
+
+**Net usage**:
+Import usage minus export usage. Negative means more was delivered to the grid than taken from it.
+_Avoid_: Balance, total usage
 
 **Surplus**:
 The power being exported at this moment, and so available for own use. Its opposite is a **shortage**.

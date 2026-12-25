@@ -1,7 +1,6 @@
-import type { Metric, Period } from "./types";
+import { PERIODS, type Metric, type Period } from "./types";
 
 const METRICS: readonly Metric[] = ["power", "electricity", "gas"];
-const PERIODS: readonly Period[] = ["day", "week", "month", "year", "5year"];
 
 export type Route = { kind: "dashboard" } | { kind: "detail"; metric: Metric };
 

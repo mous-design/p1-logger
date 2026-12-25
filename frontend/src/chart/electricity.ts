@@ -13,7 +13,7 @@ export const ELECTRICITY_SERIES = [
 // thing to reconcile. Exported separately (not just inlined into
 // ELECTRICITY_DETAIL_SERIES) so ElectricityWidget's tile can show just this
 // one line, matching what the detail view now defaults to.
-export const ELECTRICITY_COMBINED_SERIES = [{ dataKey: "combined_wh", name: "Totaal", color: "#82ca9d" }] as const;
+export const ELECTRICITY_COMBINED_SERIES = [{ dataKey: "net_wh", name: "Totaal", color: "#82ca9d" }] as const;
 
 // Shared with ElectricityWidget, so tile and detail view scale the same way.
 // Net usage per bucket is signed (export below 0), so 0 is the line that

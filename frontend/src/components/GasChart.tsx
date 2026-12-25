@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { gasDeltas, gasNetTotal } from "../chart/deltas";
+import { gasCost, gasUsage } from "../chart/usage";
 import { usageLineProps } from "../chart/usageLine";
 import { tooltipProps } from "../chart/tooltip";
 import { computeTicks, computeValueTicks, formatTick } from "../chart/ticks";
@@ -10,9 +10,8 @@ import { AxisScrollbar } from "../chart/AxisScrollbar";
 import { formatM3, GAS_SERIES, GAS_Y_DOMAIN } from "../chart/gas";
 import { computeYDomain } from "../chart/range";
 import { ZoomIconGutter } from "../chart/ZoomIconGutter";
-import type { GasPoint, Period } from "../types";
+import type { GasSeries } from "../types";
 import { formatEuro, formatMilli } from "../chart/format";
-import { gasCost } from "../chart/costs";
 import { useTariffs } from "../hooks/useTariffs";
 
 const GAS_KEYS = GAS_SERIES.map((s) => s.dataKey);
@@ -25,20 +24,12 @@ function formatM3Summary(dm3: number): string {
   return formatMilli(dm3, "m³", 2);
 }
 
-interface GasChartProps {
-  period: Period;
-  start: number;
-  end: number;
-  baseline: GasPoint | undefined;
-  points: GasPoint[];
-}
-
-export function GasChart({ period, start, end, baseline, points }: GasChartProps) {
-  const deltaPoints = useMemo(() => gasDeltas(points, baseline), [points, baseline]);
-  const total = useMemo(() => gasNetTotal(points, baseline), [points, baseline]);
+export function GasChart({ series }: { series: GasSeries }) {
+  const { period, start, end } = series;
+  const { buckets, total_dm3 } = useMemo(() => gasUsage(series), [series]);
   const tariffs = useTariffs();
-  const cost = useMemo(() => (tariffs ? gasCost(points, baseline, tariffs) : null), [points, baseline, tariffs]);
-  const domainY = useMemo(() => computeYDomain(deltaPoints, GAS_KEYS, GAS_Y_DOMAIN), [deltaPoints]);
+  const cost = useMemo(() => (tariffs ? gasCost(buckets, tariffs) : null), [buckets, tariffs]);
+  const domainY = useMemo(() => computeYDomain(buckets, GAS_KEYS, GAS_Y_DOMAIN), [buckets]);
   const {
     rangeX,
     rangeY,
@@ -66,7 +57,7 @@ export function GasChart({ period, start, end, baseline, points }: GasChartProps
   return (
     <div>
       <p className="net-total">
-        Verbruikt: {formatM3Summary(total)}
+        Verbruikt: {formatM3Summary(total_dm3)}
         {cost !== null && ` (${formatEuro(cost)})`}
       </p>
       <div className="chart-area">
@@ -82,7 +73,7 @@ export function GasChart({ period, start, end, baseline, points }: GasChartProps
         />
         <div className="chart-area-plot">
             <ResponsiveContainer width="100%" height={360}>
-              <LineChart data={deltaPoints} margin={CHART_MARGIN}>
+              <LineChart data={buckets} margin={CHART_MARGIN}>
                 <CartesianGrid strokeDasharray="3 3" />
                 <XAxis
                   dataKey="t"

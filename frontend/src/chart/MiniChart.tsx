@@ -3,6 +3,7 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, XAx
 import { usageLineProps } from "./usageLine";
 import { computeYDomain, type YDomainOptions } from "./range";
 import { computeValueTicks } from "./ticks";
+import { formatTime } from "../localTime";
 
 export interface MiniChartSeries {
   dataKey: string;
@@ -29,10 +30,6 @@ interface MiniChartProps<T> {
 
 const MINI_TICK_FONT_SIZE = 9;
 
-function formatTimeTick(t: number): string {
-  return new Date(t * 1000).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
-}
-
 /** Small trend line for a dashboard widget tile -- a light axis with a
  * handful of ticks for orientation, but none of the detail view's zoom,
  * legend, or tooltip. Always "today" in practice (every widget fixes its
@@ -54,7 +51,7 @@ export function MiniChart<T extends { t: number }>({ points, series, height = 26
           dataKey="t"
           type="number"
           domain={["dataMin", "dataMax"]}
-          tickFormatter={formatTimeTick}
+          tickFormatter={formatTime}
           tick={{ fontSize: MINI_TICK_FONT_SIZE }}
           tickCount={3}
         />

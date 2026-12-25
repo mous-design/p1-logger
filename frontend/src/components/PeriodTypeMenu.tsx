@@ -1,13 +1,13 @@
 import { usePopupMenu } from "../hooks/usePopupMenu";
-import type { Period } from "../types";
+import { PERIODS, type Period } from "../types";
 
-const PERIODS: { period: Period; label: string }[] = [
-  { period: "day", label: "Dag" },
-  { period: "week", label: "Week" },
-  { period: "month", label: "Maand" },
-  { period: "year", label: "Jaar" },
-  { period: "5year", label: "5 jaar" },
-];
+const LABEL: Record<Period, string> = {
+  day: "Dag",
+  week: "Week",
+  month: "Maand",
+  year: "Jaar",
+  "5year": "5 jaar",
+};
 
 interface PeriodTypeMenuProps {
   period: Period;
@@ -23,26 +23,24 @@ interface PeriodTypeMenuProps {
 export function PeriodTypeMenu({ period, onSelect }: PeriodTypeMenuProps) {
   const { open, setOpen, menuRef } = usePopupMenu();
 
-  const currentLabel = PERIODS.find((p) => p.period === period)?.label ?? "";
-
   return (
     <div className="period-type-menu" ref={menuRef}>
       <button type="button" onClick={() => setOpen((o) => !o)}>
-        {currentLabel}
+        {LABEL[period]}
       </button>
       {open && (
         <div className="widget-toggle-menu">
           {PERIODS.map((p) => (
             <button
-              key={p.period}
+              key={p}
               type="button"
-              disabled={p.period === period}
+              disabled={p === period}
               onClick={() => {
-                onSelect(p.period);
+                onSelect(p);
                 setOpen(false);
               }}
             >
-              {p.label}
+              {LABEL[p]}
             </button>
           ))}
         </div>

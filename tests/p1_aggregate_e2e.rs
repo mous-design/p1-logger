@@ -141,6 +141,47 @@ fn late_telegram_is_merged_into_the_archived_day() {
 }
 
 #[test]
+fn drops_the_net_columns_of_an_older_release_before_storing_new_days() {
+    let dir = fresh_temp_dir("net-columns");
+    // 0.3.1's table, with one bucket of the day before.
+    let previous_day_bucket = LONG_PAST_DAY_START - 300;
+    let aggregates = Connection::open(dir.join("aggregates.sqlite3")).unwrap();
+    aggregates
+        .execute_batch(&format!(
+            "CREATE TABLE meter_electricity_5min (bucket_start INTEGER NOT NULL PRIMARY KEY,
+                net_t1_wh INTEGER NOT NULL, net_t2_wh INTEGER NOT NULL,
+                import_t1_wh INTEGER NOT NULL, export_t1_wh INTEGER NOT NULL,
+                import_t2_wh INTEGER NOT NULL, export_t2_wh INTEGER NOT NULL);
+             INSERT INTO meter_electricity_5min VALUES ({previous_day_bucket}, 600, 1500, 900, 300, 1900, 400);"
+        ))
+        .unwrap();
+    drop(aggregates);
+    let mut store = db::RawStore::new(dir.clone());
+    store.insert(&full_telegram(LONG_PAST_DAY_START, LONG_PAST_DAY_START)).unwrap();
+    drop(store);
+
+    let output = run_p1_aggregate(&["--data-dir", dir.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+
+    let aggregates = Connection::open(dir.join("aggregates.sqlite3")).unwrap();
+    // SELECT *, so that a leftover column fails the test too.
+    let mut statement = aggregates.prepare("SELECT * FROM meter_electricity_5min ORDER BY bucket_start").unwrap();
+    assert_eq!(
+        statement.column_names(),
+        ["bucket_start", "import_t1_wh", "export_t1_wh", "import_t2_wh", "export_t2_wh"]
+    );
+    let rows: Vec<[i64; 5]> = statement
+        .query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?]))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, [[previous_day_bucket, 900, 300, 1_900, 400], [LONG_PAST_DAY_START, 1_000, 0, 2_000, 0]]);
+
+    drop(statement);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn retention_days_prunes_by_filename_date_regardless_of_how_fresh_the_file_is() {
     let dir = fresh_temp_dir("retention");
     let processed = dir.join("processed");

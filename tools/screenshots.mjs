@@ -1,6 +1,11 @@
 // Retakes the README images, docs/dashboard.png and docs/usage.png, from a
 // simulated sunny day -- never from real meter data. Run it with
 // `./run screenshots`, which first builds the dashboard and the binaries.
+//
+// With a directory (`./run screenshots <dir>`) it leaves docs/ alone and writes
+// there, with more views and next to each image a .txt with the page's text and
+// the path of every chart line. Do that before and after a change, and
+// `diff` the .txt files to see what it did to the dashboard.
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,8 +22,14 @@ const START_TIMEOUT_MS = 10_000;
 const USAGE_DAY = new Date(2026, 5, 18);
 const DASHBOARD_UNTIL_HOUR = 17.5;
 
+// Not the meter's zone, so a time that isn't converted to it shows up as a
+// difference.
+const VIEWER_TIME_ZONE = "America/New_York";
+
 const STEP_SECONDS = 5;
 const SECONDS_PER_DAY = 86_400;
+
+const compareDir = process.argv[2];
 
 // [from hour, to hour, W] on top of the base load.
 const APPLIANCES = [
@@ -137,6 +148,7 @@ async function screenshot(chromePort, path, { width, height, charts }, file) {
   const evaluate = async (expression) =>
     (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.value;
   await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: false });
+  await send("Emulation.setTimezoneOverride", { timezoneId: VIEWER_TIME_ZONE });
   await send("Page.navigate", { url: `http://${WEB_ADDRESS}${path}` });
   await waitFor(`the charts of ${path}`, () => evaluate(`document.querySelectorAll(".recharts-line").length >= ${charts}`));
   // Fonts load late, and Recharts places its labels by their width.
@@ -144,6 +156,15 @@ async function screenshot(chromePort, path, { width, height, charts }, file) {
   await sleep(500);
   const { data } = await send("Page.captureScreenshot", { format: "png" });
   writeFileSync(file, Buffer.from(data, "base64"));
+  if (compareDir) {
+    // Only the app: next to it, Recharts keeps an element to measure labels in,
+    // with whichever label came last.
+    const content = await evaluate(`[
+      document.getElementById("root").innerText,
+      ...[...document.querySelectorAll(".recharts-line-curve")].map((line) => line.getAttribute("d")),
+    ].join("\\n") + "\\n"`);
+    writeFileSync(file.replace(/png$/, "txt"), content);
+  }
   console.log(`wrote ${file}`);
 }
 
@@ -183,10 +204,25 @@ async function main() {
     const portFile = join(chromeDir, "DevToolsActivePort");
     const chromePort = await waitFor("Chrome", () => existsSync(portFile) && readFileSync(portFile, "utf8").split("\n")[0]);
 
-    const usagePath = `/detail/electricity?period=day&anchor=${epoch(USAGE_DAY) + SECONDS_PER_DAY / 2}`;
+    const outputDir = compareDir ?? "docs";
+    mkdirSync(outputDir, { recursive: true });
+    const detail = (metric, period, name) => {
+      const path = `/detail/${metric}?period=${period}&anchor=${epoch(USAGE_DAY) + SECONDS_PER_DAY / 2}`;
+      return screenshot(chromePort, path, { width: 922, height: 758, charts: 1 }, join(outputDir, `${name}.png`));
+    };
     await Promise.all([
-      screenshot(chromePort, "/", { width: 1344, height: 434, charts: 3 }, "docs/dashboard.png"),
-      screenshot(chromePort, usagePath, { width: 922, height: 758, charts: 1 }, "docs/usage.png"),
+      screenshot(chromePort, "/", { width: 1344, height: 434, charts: 3 }, join(outputDir, "dashboard.png")),
+      detail("electricity", "day", "usage"),
+      ...(compareDir
+        ? [
+            detail("electricity", "week", "usage-week"),
+            detail("electricity", "month", "usage-month"),
+            detail("electricity", "year", "usage-year"),
+            detail("electricity", "5year", "usage-5year"),
+            detail("gas", "day", "gas"),
+            detail("power", "day", "power"),
+          ]
+        : []),
     ]);
   } finally {
     await Promise.all(

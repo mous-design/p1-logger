@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { formatLocal, formatTime } from "../localTime.ts";
 import type { Metric, Period } from "../types";
 
 const METRIC_LABEL: Record<Metric, string> = {
@@ -11,20 +12,19 @@ const METRIC_LABEL: Record<Metric, string> = {
  * the part of the header that names the period, independent of which
  * metric it's attached to. */
 function formatPeriodPhrase(period: Period, start: number): string {
-  const date = new Date(start * 1000);
   switch (period) {
     case "day":
-      return `op ${date.toLocaleDateString("nl-NL", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}`;
+      return `op ${formatLocal(start, { weekday: "long", year: "numeric", month: "long", day: "numeric" })}`;
     case "week":
-      return `in de week van ${date.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" })}`;
+      return `in de week van ${formatLocal(start, { day: "numeric", month: "long", year: "numeric" })}`;
     case "month":
-      return `in de maand ${date.toLocaleDateString("nl-NL", { month: "long", year: "numeric" })}`;
+      return `in de maand ${formatLocal(start, { month: "long", year: "numeric" })}`;
     case "year":
-      return `in het jaar ${date.toLocaleDateString("nl-NL", { year: "numeric" })}`;
+      return `in het jaar ${formatLocal(start, { year: "numeric" })}`;
     case "5year": {
       // `start` is the first of the 5 calendar years (see period.rs's
-      // range()), so the range's own last year is 4 years later.
-      const firstYear = date.getFullYear();
+      // bounds()), so the range's own last year is 4 years later.
+      const firstYear = Number(formatLocal(start, { year: "numeric" }));
       return `in de jaren ${firstYear}-${firstYear + 4}`;
     }
   }
@@ -48,17 +48,16 @@ export function formatHeader(metric: Metric, period: Period, start: number): str
  * 5year is the one range that spans several different years, so that's
  * the one case where the tick itself still needs to show it. */
 export function formatTick(period: Period, t: number): string {
-  const date = new Date(t * 1000);
   switch (period) {
     case "day":
-      return date.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+      return formatTime(t);
     case "week":
-      return date.toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "numeric" });
+      return formatLocal(t, { weekday: "short", day: "numeric", month: "numeric" });
     case "month":
     case "year":
-      return date.toLocaleDateString("nl-NL", { day: "numeric", month: "numeric" });
+      return formatLocal(t, { day: "numeric", month: "numeric" });
     case "5year":
-      return date.toLocaleDateString("nl-NL");
+      return formatLocal(t, { day: "numeric", month: "numeric", year: "numeric" });
   }
 }
 

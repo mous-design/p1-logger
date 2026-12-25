@@ -1,5 +1,5 @@
 use crate::config::TariffPeriod;
-use crate::period::{self, Period};
+use crate::period::{Calendar, Period, PeriodBounds};
 use crate::queries;
 use p1_logger::aggregate::{ElectricityMeterBucket, GasMeterBucket, PowerBucket};
 use serde::Serialize;
@@ -18,8 +18,6 @@ struct PowerPoint {
 #[derive(Serialize)]
 struct ElectricityPoint {
     t: i64,
-    net_t1_wh: i64,
-    net_t2_wh: i64,
     /// Raw register readings at the end of the bucket.
     import_t1_wh: i64,
     export_t1_wh: i64,
@@ -37,12 +35,12 @@ struct GasPoint {
 struct SeriesResponse<P> {
     metric: &'static str,
     period: &'static str,
-    start: i64,
-    end: i64,
+    #[serde(flatten)]
+    bounds: PeriodBounds,
     /// Only for the cumulative meter registers (electricity, gas) -- see
     /// `queries::MeterSeries`: the register at `start`, outside `points` on
     /// purpose so it can't be mistaken for a plottable bucket. Absent for
-    /// power, which has no such thing, and when that hour has no data.
+    /// power, which has no such thing, and when nothing was recorded before `start`.
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline: Option<P>,
     points: Vec<P>,
@@ -68,6 +66,7 @@ pub struct AppState {
     /// From `--config`; `None` without a config file or without a
     /// `tariffs` key in it.
     pub tariffs: Option<Vec<TariffPeriod>>,
+    pub calendar: Calendar,
 }
 
 /// Handles `GET /api/series/<metric>?period=...&anchor=...`, `GET /api/current`
@@ -83,7 +82,7 @@ pub fn handle(state: &AppState, path: &str, query: &str) -> Option<Response<Curs
     let mut segments = path.trim_start_matches('/').split('/');
     match (segments.next(), segments.next(), segments.next(), segments.next()) {
         (Some("api"), Some("current"), None, None) => Some(handle_current(&state.data_dir)),
-        (Some("api"), Some("series"), Some(metric), None) => Some(handle_series(&state.aggregates_path, metric, query)),
+        (Some("api"), Some("series"), Some(metric), None) => Some(handle_series(state, metric, query)),
         (Some("api"), Some("tariffs"), None, None) => {
             Some(json_response(TariffsResponse { tariffs: state.tariffs.as_deref() }))
         }
@@ -92,7 +91,7 @@ pub fn handle(state: &AppState, path: &str, query: &str) -> Option<Response<Curs
     }
 }
 
-fn get_series_params(query: &str) -> Result<(Period, i64, i64), &'static str> {
+fn get_series_params(calendar: &Calendar, query: &str) -> Result<(Period, PeriodBounds), &'static str> {
     let params = parse_query(query);
     let Some(period) = params.get("period").copied().and_then(Period::parse) else {
         return Err("unknown or missing period");
@@ -100,42 +99,31 @@ fn get_series_params(query: &str) -> Result<(Period, i64, i64), &'static str> {
     let Some(anchor) = params.get("anchor").and_then(|s| s.parse::<i64>().ok()) else {
         return Err("missing or non-numeric anchor");
     };
-    // Defaults to UTC (0) when absent, e.g. for a plain curl check -- the
-    // browser client always sends its real local offset (see
-    // frontend/src/api/series.ts), since that's what makes "day" mean the
-    // viewer's calendar day rather than the UTC one.
-    let utc_offset_seconds = params.get("utc_offset_seconds").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-    let Some((start, end)) = period::range(period, anchor, utc_offset_seconds) else {
-        return Err("anchor or utc_offset_seconds out of range");
+    let Some(bounds) = calendar.bounds(period, anchor, now()) else {
+        return Err("anchor out of range");
     };
-    Ok((period, start, end))
+    Ok((period, bounds))
 }
 
-fn handle_series(aggregates_path: &Path, metric: &str, query: &str) -> Response<Cursor<Vec<u8>>> {
-    let params = get_series_params(query);
+fn handle_series(state: &AppState, metric: &str, query: &str) -> Response<Cursor<Vec<u8>>> {
+    let path = &state.aggregates_path;
+    let params = get_series_params(&state.calendar, query);
     match (metric, params) {
-        ("power", Ok((period, start, end))) => {
-            let result = queries::power(aggregates_path, period.resolution(), start, end);
-            series_response(
-                "power",
-                period,
-                start,
-                end,
-                result.map(|buckets| (None, buckets.into_iter().map(power_point).collect())),
-            )
+        ("power", Ok((period, bounds))) => {
+            let result = queries::power(path, period.resolution(), bounds.start, bounds.end);
+            let result = result.map(|buckets| (None, buckets.into_iter().map(power_point).collect()));
+            series_response("power", period, bounds, result)
         }
-        ("electricity", Ok((period, start, end))) => {
-            let resolution = period.meter_resolution();
-            let result = queries::electricity(aggregates_path, resolution, start, end);
+        ("electricity", Ok((period, bounds))) => {
+            let result = queries::electricity(path, period.meter_resolution(), bounds.start, bounds.end);
             let result = result
                 .map(|s| (s.baseline.map(electricity_point), s.buckets.into_iter().map(electricity_point).collect()));
-            series_response("electricity", period, start, end, result)
+            series_response("electricity", period, bounds, result)
         }
-        ("gas", Ok((period, start, end))) => {
-            let resolution = period.meter_resolution();
-            let result = queries::gas(aggregates_path, resolution, start, end);
+        ("gas", Ok((period, bounds))) => {
+            let result = queries::gas(path, period.meter_resolution(), bounds.start, bounds.end);
             let result = result.map(|s| (s.baseline.map(gas_point), s.buckets.into_iter().map(gas_point).collect()));
-            series_response("gas", period, start, end, result)
+            series_response("gas", period, bounds, result)
         }
         ("power" | "electricity" | "gas", Err(err)) => error_response(400, err),
         _ => error_response(404, "not found"),
@@ -147,13 +135,12 @@ fn handle_series(aggregates_path: &Path, metric: &str, query: &str) -> Response<
 fn series_response<P: Serialize>(
     metric: &'static str,
     period: Period,
-    start: i64,
-    end: i64,
+    bounds: PeriodBounds,
     result: rusqlite::Result<(Option<P>, Vec<P>)>,
 ) -> Response<Cursor<Vec<u8>>> {
     match result {
         Ok((baseline, points)) => {
-            json_response(SeriesResponse { metric, period: period.as_str(), start, end, baseline, points })
+            json_response(SeriesResponse { metric, period: period.as_str(), bounds, baseline, points })
         }
         Err(err) => {
             log::error!("{metric} query failed: {err}");
@@ -169,8 +156,6 @@ fn power_point(b: PowerBucket) -> PowerPoint {
 fn electricity_point(b: ElectricityMeterBucket) -> ElectricityPoint {
     ElectricityPoint {
         t: b.bucket_start,
-        net_t1_wh: b.net_t1_wh,
-        net_t2_wh: b.net_t2_wh,
         import_t1_wh: b.import_t1_wh,
         export_t1_wh: b.export_t1_wh,
         import_t2_wh: b.import_t2_wh,
@@ -183,13 +168,18 @@ fn gas_point(b: GasMeterBucket) -> GasPoint {
 }
 
 fn handle_current(data_dir: &Path) -> Response<Cursor<Vec<u8>>> {
-    match queries::current(data_dir) {
+    match queries::current(data_dir, now()) {
         Ok(readings) => json_response(readings),
         Err(err) => {
             log::error!("current query failed: {err}");
             error_response(500, "query failed")
         }
     }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock before 1970").as_secs()
+        as i64
 }
 
 /// Simple query-string parser. Since all values are either numeric or enum, we

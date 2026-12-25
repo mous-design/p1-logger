@@ -74,8 +74,8 @@ project is the minimal end of that spectrum:
 - `src/bin/p1-web/` — `p1-web`: a `tiny_http` server with a small worker
   pool (plain threads, no async runtime). `api.rs` routes `/api/...`
   (series per metric and period, live meter readings, tariffs);
-  `period.rs` turns a period + anchor into a calendar-aware range in the
-  viewer's local calendar; `queries.rs` reads `aggregates.sqlite3` with
+  `period.rs` turns a period + anchor into its start and end in the meter's
+  local time; `queries.rs` reads `aggregates.sqlite3` with
   short-lived read-only connections; `assets.rs` serves the embedded
   frontend, with an SPA fallback so deep links survive a reload;
   `config.rs` reads and validates the optional config file (tariffs).
@@ -98,7 +98,9 @@ More detail:
 ./run <file>                  # run p1-logger against a file or a serial device path
 ./run build-frontend           # fetch the dashboard fonts if missing, npm install + build
 ./run npm <args...>            # run npm inside frontend/ (e.g. ./run npm audit)
-./run check                    # formatting, clippy, tests, frontend types and lint
+./run check                    # formatting, clippy, all tests, frontend types and lint
+./run check-upgrade            # upgrade databases written by every tagged release,
+                               #   and restore the backups
 ./run build-dev                # cargo build (debug, native)
 ./run build-release            # cargo build --release (native)
 ./run build-pi                 # build-frontend, then cross-compile for the Pi
@@ -108,8 +110,9 @@ More detail:
 ./run view-log <type> [-f]     # journalctl on the Pi: p1-logger, p1-web or p1-aggregate
 ./run pi-sql <query> [<day>]   # read-only SQL on the Pi: the aggregates, or the raw
                                #   day-file of <day> (UTC, YYYY-MM-DD)
-./run screenshots              # retake the images above from simulated data
-                               #   (macOS, needs Google Chrome)
+./run screenshots [<dir>]      # retake the images above from simulated data
+                               #   (macOS, needs Google Chrome), or write more views
+                               #   and their text to <dir>, to compare versions
 ```
 
 `p1-web` embeds `frontend/dist` at compile time, so the frontend has to be
@@ -209,7 +212,7 @@ grid, each with its price, plus gas. See
 ```
 
 Prices are € per kWh and per m³. Each entry is a contract period with
-inclusive `from`/`until` days in the viewer's local calendar: the first has
+inclusive `from`/`until` days in the meter's local time: the first has
 no `from`, the last no `until`, and each `from` is exactly the day after the
 previous `until` — so every moment has exactly one price. Anything else (a
 gap, an overlap, a typo'd key) is a startup error rather than a silently
@@ -364,6 +367,27 @@ out of the box; it never overwrites it after that. Add your tariffs there
 and restart `p1-web`. The dashboard is then at `http://<pi>:8080/`.
 
 ## Upgrading
+
+### To 0.4.0
+
+The electricity history no longer stores net values, because they are import
+minus export. The first `p1-aggregate` run (hourly, via cron) removes them by
+itself; the import and export registers stay as they are.
+
+Restart `p1-web` right after deploying, before that run: an older `p1-web`
+can't show electricity once the net values are gone.
+
+That run first saves the old database as `aggregates-before-0.4.0.sqlite3` in
+the data directory. Delete it once you're happy with the new version. To go
+back to the old version instead:
+
+1. Stop `p1-web`, pause the cron job and install the old version.
+2. Delete `aggregates.sqlite3`, with its `-wal` and `-shm` files if they are
+   there, and rename the backup to `aggregates.sqlite3`.
+3. The backup misses everything since the upgrade. Move the day-files in
+   `processed/` from the day before the upgrade onwards back to the data
+   directory, so that they are aggregated again.
+4. Start `p1-web` and the cron job again.
 
 ### To 0.3.0
 

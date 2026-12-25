@@ -12,8 +12,9 @@ const SECONDS_PER_HOUR: i64 = 3600;
 /// bucket holds the register's last reading *within* it, so that one's value
 /// is the only correct baseline for "usage within this range". Diffing
 /// against the range's own first bucket instead would silently drop the
-/// first bucket's usage. `None` if the hour before `start` has no data
-/// (logger down, or the very start of the recordings).
+/// first bucket's usage. It is however old it has to be: after a gap the
+/// usage lands in the first bucket that has data, also when the gap crosses
+/// `start`. `None` only if nothing was recorded before `start`.
 pub struct MeterSeries<B> {
     pub baseline: Option<B>,
     pub buckets: Vec<B>,
@@ -79,10 +80,12 @@ fn meter_series<B>(
         // An hour's register is that of its last 5-minute bucket: with a
         // single max() in the query, SQLite takes the other (bare) columns
         // from the row max() picked.
-        MeterResolution::Hour => format!(
-            "SELECT max(bucket_start), {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 \
+        MeterResolution::Hour => {
+            format!(
+                "SELECT max(bucket_start), {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 \
              GROUP BY bucket_start / {SECONDS_PER_HOUR} ORDER BY 1"
-        ),
+            )
+        }
     };
     let bucket_seconds = resolution.seconds();
     let buckets = conn
@@ -95,10 +98,10 @@ fn meter_series<B>(
     let baseline = conn
         .query_row(
             &format!(
-                "SELECT bucket_start, {columns} FROM {table} WHERE bucket_start >= ?1 AND bucket_start < ?2 \
+                "SELECT bucket_start, {columns} FROM {table} WHERE bucket_start < ?1 \
                  ORDER BY bucket_start DESC LIMIT 1"
             ),
-            (start - SECONDS_PER_HOUR, start),
+            [start],
             |row| from_row(row.get(0)?, row),
         )
         .optional()?;
@@ -111,16 +114,14 @@ pub fn electricity(
     start: i64,
     end: i64,
 ) -> rusqlite::Result<MeterSeries<ElectricityMeterBucket>> {
-    let columns = "net_t1_wh, net_t2_wh, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh";
+    let columns = "import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh";
     meter_series(path, "meter_electricity_5min", columns, resolution, start, end, |bucket_start, row| {
         Ok(ElectricityMeterBucket {
             bucket_start,
-            net_t1_wh: row.get(1)?,
-            net_t2_wh: row.get(2)?,
-            import_t1_wh: row.get(3)?,
-            export_t1_wh: row.get(4)?,
-            import_t2_wh: row.get(5)?,
-            export_t2_wh: row.get(6)?,
+            import_t1_wh: row.get(1)?,
+            export_t1_wh: row.get(2)?,
+            import_t2_wh: row.get(3)?,
+            export_t2_wh: row.get(4)?,
         })
     })
 }
@@ -177,10 +178,7 @@ fn net(import: Option<(i64, i64)>, export: Option<(i64, i64)>) -> Option<i64> {
     }
 }
 
-pub fn current(data_dir: &Path) -> rusqlite::Result<CurrentReadings> {
-    let now =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock before 1970").as_secs()
-            as i64;
+pub fn current(data_dir: &Path, now: i64) -> rusqlite::Result<CurrentReadings> {
     let today = now.div_euclid(SECONDS_PER_DAY);
     let path = p1_logger::db::day_file_path(data_dir, today);
 
@@ -273,7 +271,17 @@ mod tests {
             assert_eq!((baseline.bucket_start, baseline.import_dm3), (13 * 3600 + 55 * 60, 111));
         }
         let series = gas(&path, MeterResolution::Hour, 13 * 3600, 15 * 3600).unwrap();
-        assert!(series.baseline.is_none(), "nothing in the hour before 13:00");
+        assert!(series.baseline.is_none(), "nothing recorded before 13:00");
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn baseline_bridges_a_gap_before_start() {
+        let path = gas_db("baseline-gap");
+        let two_days_later = 2 * SECONDS_PER_DAY;
+        let series = gas(&path, MeterResolution::Hour, two_days_later, two_days_later + SECONDS_PER_DAY).unwrap();
+        let baseline = series.baseline.expect("14:55 bucket of day 0 exists");
+        assert_eq!((baseline.bucket_start, baseline.import_dm3), (14 * 3600 + 55 * 60, 123));
         fs::remove_file(&path).unwrap();
     }
 }

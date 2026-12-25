@@ -6,7 +6,7 @@ import type { YDomainOptions } from "./range";
 // it's passed as a Recharts stroke, an SVG attribute where var() isn't
 // reliably resolved.
 export const GAS_COLOR = "#8884d8";
-export const GAS_SERIES = [{ dataKey: "import_dm3", name: "verbruik", color: GAS_COLOR }] as const;
+export const GAS_SERIES = [{ dataKey: "usage_dm3", name: "verbruik", color: GAS_COLOR }] as const;
 
 // Shared with GasWidget, so tile and detail view scale the same way. Gas
 // usage is never negative, so includeZero makes 0 the axis floor -- also on

@@ -5,5 +5,6 @@ Every value is stored as an integer in W, Wh or dm³, and every time as a Unix e
 ## Consequences
 
 - Digits beyond the third decimal are cut off, with a warning.
-- Local time exists only at the edges. The browser sends its UTC offset and matches tariff periods to local days, because the server has no timezone database.
+- Local time exists only at the edges, and it is always the meter's: `Europe/Amsterdam`, wherever the dashboard is viewed. A day of usage is a day at the meter, not at the viewer.
+- `p1-web` works out where a period starts and ends, using the timezone database in `chrono-tz`. The browser only formats times and matches tariff periods to local days.
 - Values become kW, kWh, m³ or euros only for display, in the frontend.

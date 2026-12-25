@@ -1,12 +1,17 @@
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, Days, LocalResult, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone};
+use chrono_tz::Tz;
 use p1_logger::aggregate::METER_BUCKET_SECONDS;
+use serde::{Deserialize, Serialize};
 
-const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;
 
-/// Real-world UTC offsets run from -12:00 to +14:00; anything outside that
-/// is a malformed request, not a timezone.
-const MAX_UTC_OFFSET_SECONDS: i64 = 14 * 3600;
+/// Lives in the frontend because Vite only serves files from there. The
+/// frontend formats times with the same file.
+const METER_JSON: &str = include_str!("../../../frontend/src/meter.json");
+
+/// The end of the year 9999. Keeps an anchor from the query string far away
+/// from the dates chrono can't represent, where its arithmetic panics.
+const MAX_ANCHOR: i64 = 253_402_300_799;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Period {
@@ -84,69 +89,90 @@ impl Period {
     }
 }
 
-fn midnight_utc(date: NaiveDate) -> i64 {
-    date.and_hms_opt(0, 0, 0).expect("00:00:00 is always a valid time").and_utc().timestamp()
+/// Where a period starts and ends, and where to go from there.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct PeriodBounds {
+    pub start: i64,
+    /// Exclusive: the start of the period after this one.
+    pub end: i64,
+    /// An anchor in the period before this one.
+    pub previous: i64,
+    /// An anchor in the period after this one, never later than now. `None`
+    /// if that period hasn't started yet.
+    pub next: Option<i64>,
 }
 
-/// The calendar-aware `[start, end)` range of `period` containing `anchor`
-/// (an epoch-second timestamp), in the caller's local calendar.
-///
-/// `utc_offset_seconds` is the client's local UTC offset (positive east of
-/// UTC, e.g. `7200` for CEST) at the `anchor` instant, supplied by the
-/// browser -- the server has no timezone database of its own, and a fixed
-/// server-side zone would still need this same input to handle DST. All
-/// calendar math below is done by shifting into "local-time-as-if-UTC" (add
-/// the offset, do the day/week/month/year boundary math chrono already had,
-/// then subtract the offset back off the result) rather than duplicating
-/// that logic for a second calendar. A range that itself straddles a DST
-/// transition (e.g. a week spanning the clock change) uses one offset for
-/// the whole range -- a deliberate approximation, not worth a second offset
-/// parameter for an hour of edge-case precision.
-///
-/// `None` if `anchor` isn't representable as a date at all, or the offset is
-/// outside any real timezone (caller should treat that as a 400, not a panic
-/// -- both come straight from an untrusted query string). Once both pass
-/// those checks, `local_anchor` is bounded by chrono's date range and the
-/// offset by a few hours, so none of the arithmetic below can overflow.
-pub fn range(period: Period, anchor: i64, utc_offset_seconds: i64) -> Option<(i64, i64)> {
-    if !(-MAX_UTC_OFFSET_SECONDS..=MAX_UTC_OFFSET_SECONDS).contains(&utc_offset_seconds) {
-        return None;
+/// The calendar at the meter. A day is a day there, wherever the dashboard is
+/// viewed (docs/adr/0003).
+#[derive(Deserialize)]
+pub struct Calendar {
+    #[serde(rename = "timeZone")]
+    time_zone: Tz,
+}
+
+impl Calendar {
+    /// Panics on an unknown time zone, so call it at startup.
+    pub fn of_meter() -> Calendar {
+        serde_json::from_str(METER_JSON).expect("meter.json holds a valid time zone")
     }
-    let local_anchor = anchor.checked_add(utc_offset_seconds)?;
-    let anchor_date = chrono::DateTime::from_timestamp(local_anchor, 0)?.date_naive();
-    let to_utc = |local: i64| local - utc_offset_seconds;
-    match period {
-        Period::Day => {
-            let local_start = local_anchor.div_euclid(SECONDS_PER_DAY) * SECONDS_PER_DAY;
-            Some((to_utc(local_start), to_utc(local_start) + SECONDS_PER_DAY))
+
+    /// The bounds of the `period` that contains `anchor`. `None` if `anchor`,
+    /// which comes straight from the query string, is not a usable date.
+    ///
+    /// `previous` and `next` keep the anchor's weekday and time for a day or
+    /// week, so switching to a shorter period stays on a comparable day. For
+    /// longer periods they go to the 1st, because not every month has a 31st.
+    pub fn bounds(&self, period: Period, anchor: i64, now: i64) -> Option<PeriodBounds> {
+        if !(0..=MAX_ANCHOR).contains(&anchor) {
+            return None;
         }
-        Period::Week => {
-            let days_since_monday = i64::from(anchor_date.weekday().num_days_from_monday());
-            let local_day_start = local_anchor.div_euclid(SECONDS_PER_DAY) * SECONDS_PER_DAY;
-            let local_week_start = local_day_start - days_since_monday * SECONDS_PER_DAY;
-            Some((to_utc(local_week_start), to_utc(local_week_start) + 7 * SECONDS_PER_DAY))
-        }
-        Period::Month => {
-            let first_of_month = anchor_date.with_day(1)?;
-            let next_month_first = if first_of_month.month() == 12 {
-                NaiveDate::from_ymd_opt(first_of_month.year() + 1, 1, 1)?
-            } else {
-                NaiveDate::from_ymd_opt(first_of_month.year(), first_of_month.month() + 1, 1)?
-            };
-            Some((to_utc(midnight_utc(first_of_month)), to_utc(midnight_utc(next_month_first))))
-        }
-        Period::Year => {
-            let year = anchor_date.year();
-            let start = NaiveDate::from_ymd_opt(year, 1, 1)?;
-            let end = NaiveDate::from_ymd_opt(year + 1, 1, 1)?;
-            Some((to_utc(midnight_utc(start)), to_utc(midnight_utc(end))))
-        }
-        Period::FiveYear => {
-            let year = anchor_date.year();
-            let start = NaiveDate::from_ymd_opt(year - 4, 1, 1)?;
-            let end = NaiveDate::from_ymd_opt(year + 1, 1, 1)?;
-            Some((to_utc(midnight_utc(start)), to_utc(midnight_utc(end))))
-        }
+        let local_anchor = DateTime::from_timestamp(anchor, 0)?.with_timezone(&self.time_zone).naive_local();
+        let date = local_anchor.date();
+        let year = date.year();
+        let january_1st = |year| NaiveDate::from_ymd_opt(year, 1, 1);
+
+        let (first_day, end_day, previous_day, next_day) = match period {
+            Period::Day => {
+                let one_day = Days::new(1);
+                (date, date + one_day, date - one_day, date + one_day)
+            }
+            Period::Week => {
+                let one_week = Days::new(7);
+                let monday = date - Days::new(date.weekday().num_days_from_monday().into());
+                (monday, monday + one_week, date - one_week, date + one_week)
+            }
+            Period::Month => {
+                let one_month = Months::new(1);
+                let first = date.with_day(1)?;
+                (first, first + one_month, first - one_month, first + one_month)
+            }
+            Period::Year => {
+                (january_1st(year)?, january_1st(year + 1)?, january_1st(year - 1)?, january_1st(year + 1)?)
+            }
+            Period::FiveYear => {
+                (january_1st(year - 4)?, january_1st(year + 1)?, january_1st(year - 5)?, january_1st(year + 5)?)
+            }
+        };
+
+        let midnight = |day: NaiveDate| self.epoch(day.and_time(NaiveTime::MIN));
+        let at_anchor_time = |day: NaiveDate| self.epoch(day.and_time(local_anchor.time()));
+        let end = midnight(end_day)?;
+        Some(PeriodBounds {
+            start: midnight(first_day)?,
+            end,
+            previous: at_anchor_time(previous_day)?,
+            next: if end <= now { Some(at_anchor_time(next_day)?.min(now)) } else { None },
+        })
+    }
+
+    /// A time that occurs twice in autumn is the first of the two. One that
+    /// is skipped in spring moves on by the skipped hour.
+    fn epoch(&self, local: NaiveDateTime) -> Option<i64> {
+        let time = match self.time_zone.from_local_datetime(&local) {
+            LocalResult::Single(time) | LocalResult::Ambiguous(time, _) => time,
+            LocalResult::None => self.time_zone.from_local_datetime(&(local + TimeDelta::hours(1))).earliest()?,
+        };
+        Some(time.timestamp())
     }
 }
 
@@ -154,71 +180,136 @@ pub fn range(period: Period, anchor: i64, utc_offset_seconds: i64) -> Option<(i6
 mod tests {
     use super::*;
 
-    // 2026-07-16 12:00:00 UTC, a Thursday. Reference epoch values below
-    // independently verified via `date -u -j -f "%Y-%m-%d %H:%M:%S" ... +%s`,
-    // not hand-computed, since hand arithmetic on epoch seconds is exactly
-    // the kind of thing that's easy to get subtly wrong.
-    const THURSDAY_NOON: i64 = 1_784_203_200;
+    const PERIODS: [Period; 5] = [Period::Day, Period::Week, Period::Month, Period::Year, Period::FiveYear];
 
-    #[test]
-    fn day_range_is_that_utc_calendar_day_at_zero_offset() {
-        let (start, end) = range(Period::Day, THURSDAY_NOON, 0).unwrap();
-        assert_eq!(start, 1_784_160_000); // 2026-07-16 00:00:00 UTC
-        assert_eq!(end, start + SECONDS_PER_DAY);
+    /// Epoch of a time with its UTC offset written out, so the expected
+    /// values don't depend on the time zone conversion under test.
+    fn at(rfc3339: &str) -> i64 {
+        DateTime::parse_from_rfc3339(rfc3339).unwrap().timestamp()
+    }
+
+    /// Christmas 2026, a Friday.
+    fn now() -> i64 {
+        at("2026-12-25T12:00:00+01:00")
+    }
+
+    fn bounds(period: Period, anchor: &str) -> PeriodBounds {
+        Calendar::of_meter().bounds(period, at(anchor), now()).unwrap()
+    }
+
+    fn assert_covers(period: Period, anchor: &str, start: &str, end: &str) {
+        let bounds = bounds(period, anchor);
+        assert_eq!((bounds.start, bounds.end), (at(start), at(end)), "{} of {anchor}", period.as_str());
     }
 
     #[test]
-    fn day_range_shifts_to_the_local_calendar_day_with_a_nonzero_offset() {
-        // THURSDAY_NOON is 2026-07-16 12:00:00 UTC == 14:00 CEST, still
-        // comfortably inside the same local day. Local midnight (00:00
-        // CEST) on the 16th is 2026-07-15 22:00:00 UTC -- i.e. the UTC
-        // boundary shifts *earlier* by the offset, since UTC = local - offset.
-        let cest_offset = 2 * 3600;
-        let (start, end) = range(Period::Day, THURSDAY_NOON, cest_offset).unwrap();
-        assert_eq!(start, 1_784_160_000 - cest_offset); // 2026-07-15 22:00:00 UTC
-        assert_eq!(end, start + SECONDS_PER_DAY);
+    fn periods_start_and_end_at_midnight_at_the_meter() {
+        let thursday = "2026-07-16T14:00:00+02:00";
+        assert_covers(Period::Day, thursday, "2026-07-16T00:00:00+02:00", "2026-07-17T00:00:00+02:00");
+        assert_covers(Period::Week, thursday, "2026-07-13T00:00:00+02:00", "2026-07-20T00:00:00+02:00");
+        assert_covers(Period::Month, thursday, "2026-07-01T00:00:00+02:00", "2026-08-01T00:00:00+02:00");
+        assert_covers(Period::Year, thursday, "2026-01-01T00:00:00+01:00", "2027-01-01T00:00:00+01:00");
+        assert_covers(Period::FiveYear, thursday, "2022-01-01T00:00:00+01:00", "2027-01-01T00:00:00+01:00");
     }
 
     #[test]
-    fn day_range_with_offset_can_pick_the_previous_local_day() {
-        // 2026-07-16 00:30:00 UTC == 2026-07-15 20:30 local (-4h offset):
-        // in UTC this instant is already "the 16th", but locally it's still
-        // "the 15th" -- the whole reason `range` needs the offset at all.
-        // Local midnight (00:00) on the 15th is 2026-07-15 04:00:00 UTC
-        // (UTC = local + 4h at this offset).
-        let just_after_utc_midnight = 1_784_160_000 + 1800;
-        let negative_offset = -4 * 3600;
-        let (start, end) = range(Period::Day, just_after_utc_midnight, negative_offset).unwrap();
-        assert_eq!(start, 1_784_160_000 - SECONDS_PER_DAY - negative_offset); // 2026-07-15 04:00:00 UTC
-        assert_eq!(end, start + SECONDS_PER_DAY);
+    fn just_after_midnight_belongs_to_the_new_day_although_utc_is_still_on_the_old_one() {
+        assert_covers(
+            Period::Day,
+            "2026-07-16T00:30:00+02:00",
+            "2026-07-16T00:00:00+02:00",
+            "2026-07-17T00:00:00+02:00",
+        );
     }
 
     #[test]
-    fn week_range_starts_on_monday() {
-        let (start, end) = range(Period::Week, THURSDAY_NOON, 0).unwrap();
-        assert_eq!(start, 1_783_900_800); // 2026-07-13 00:00:00 UTC, the Monday
-        assert_eq!(end, start + 7 * SECONDS_PER_DAY);
+    fn periods_with_the_march_clock_change_are_an_hour_shorter() {
+        let sunday = "2026-03-29T12:00:00+02:00";
+        assert_covers(Period::Day, sunday, "2026-03-29T00:00:00+01:00", "2026-03-30T00:00:00+02:00");
+        assert_covers(Period::Week, sunday, "2026-03-23T00:00:00+01:00", "2026-03-30T00:00:00+02:00");
+        assert_covers(Period::Month, sunday, "2026-03-01T00:00:00+01:00", "2026-04-01T00:00:00+02:00");
+        let day = bounds(Period::Day, sunday);
+        assert_eq!(day.end - day.start, 23 * SECONDS_PER_HOUR);
     }
 
     #[test]
-    fn month_range_handles_variable_month_length() {
-        let (start, end) = range(Period::Month, THURSDAY_NOON, 0).unwrap();
-        assert_eq!(start, 1_782_864_000); // 2026-07-01 00:00:00 UTC
-        assert_eq!(end, 1_785_542_400); // 2026-08-01 00:00:00 UTC (31-day July)
+    fn periods_with_the_october_clock_change_are_an_hour_longer() {
+        let sunday = "2026-10-25T12:00:00+01:00";
+        assert_covers(Period::Day, sunday, "2026-10-25T00:00:00+02:00", "2026-10-26T00:00:00+01:00");
+        assert_covers(Period::Week, sunday, "2026-10-19T00:00:00+02:00", "2026-10-26T00:00:00+01:00");
+        assert_covers(Period::Month, sunday, "2026-10-01T00:00:00+02:00", "2026-11-01T00:00:00+01:00");
+        let day = bounds(Period::Day, sunday);
+        assert_eq!(day.end - day.start, 25 * SECONDS_PER_HOUR);
+    }
+
+    /// The anchor times are the skipped and the doubled hour, and the last
+    /// half hour of a day, which is where a shift could miss a day.
+    #[test]
+    fn going_back_joins_up_without_a_gap_or_overlap() {
+        let calendar = Calendar::of_meter();
+        for time in ["02:30", "23:30"] {
+            for period in [Period::Day, Period::Week, Period::Month, Period::Year] {
+                let mut current = bounds(period, &format!("2026-12-24T{time}:00+01:00"));
+                while current.start > at("2024-01-01T00:00:00+01:00") {
+                    let previous = calendar.bounds(period, current.previous, now()).unwrap();
+                    assert_eq!(previous.end, current.start, "{} at {time}", period.as_str());
+                    current = previous;
+                }
+            }
+        }
     }
 
     #[test]
-    fn year_range_is_a_full_calendar_year() {
-        let (start, end) = range(Period::Year, THURSDAY_NOON, 0).unwrap();
-        assert_eq!(start, 1_767_225_600); // 2026-01-01 00:00:00 UTC
-        assert_eq!(end, 1_798_761_600); // 2027-01-01 00:00:00 UTC
+    fn going_forward_joins_up_until_the_current_period() {
+        let calendar = Calendar::of_meter();
+        for time in ["02:30", "23:30"] {
+            for period in [Period::Day, Period::Week, Period::Month, Period::Year] {
+                let mut current = bounds(period, &format!("2024-01-10T{time}:00+01:00"));
+                while let Some(next) = current.next {
+                    let next = calendar.bounds(period, next, now()).unwrap();
+                    assert_eq!(next.start, current.end, "{} at {time}", period.as_str());
+                    current = next;
+                }
+                assert!(current.start <= now() && now() < current.end, "{} at {time}", period.as_str());
+            }
+        }
     }
 
     #[test]
-    fn five_year_range_ends_in_anchors_year() {
-        let (start, end) = range(Period::FiveYear, THURSDAY_NOON, 0).unwrap();
-        assert_eq!(start, 1_640_995_200); // 2022-01-01 00:00:00 UTC
-        assert_eq!(end, 1_798_761_600); // 2027-01-01 00:00:00 UTC
+    fn a_shift_keeps_the_weekday_and_goes_to_the_1st_for_a_month_or_longer() {
+        let tuesday = "2026-03-31T14:00:00+02:00";
+        let shifts = |period| {
+            let bounds = bounds(period, tuesday);
+            (bounds.previous, bounds.next.unwrap())
+        };
+        assert_eq!(shifts(Period::Day), (at("2026-03-30T14:00:00+02:00"), at("2026-04-01T14:00:00+02:00")));
+        assert_eq!(shifts(Period::Week), (at("2026-03-24T14:00:00+01:00"), at("2026-04-07T14:00:00+02:00")));
+        assert_eq!(shifts(Period::Month), (at("2026-02-01T14:00:00+01:00"), at("2026-04-01T14:00:00+02:00")));
+        assert_eq!(bounds(Period::Year, tuesday).previous, at("2025-01-01T14:00:00+01:00"));
+    }
+
+    #[test]
+    fn next_is_never_in_the_future() {
+        // The Saturday of last week: a week later is tomorrow.
+        assert_eq!(bounds(Period::Week, "2026-12-19T12:00:00+01:00").next, Some(now()));
+        // 2020-2024 goes to 2022-2026, not to 2025-2029.
+        assert_eq!(bounds(Period::FiveYear, "2024-06-01T12:00:00+02:00").next, Some(now()));
+    }
+
+    #[test]
+    fn there_is_no_next_from_the_current_period_or_a_later_one() {
+        for period in PERIODS {
+            assert_eq!(bounds(period, "2026-12-25T09:00:00+01:00").next, None);
+            assert_eq!(bounds(period, "2040-01-01T09:00:00+01:00").next, None);
+        }
+    }
+
+    #[test]
+    fn a_new_period_starts_exactly_at_midnight() {
+        let calendar = Calendar::of_meter();
+        let (yesterday, midnight) = (at("2026-12-24T12:00:00+01:00"), at("2026-12-25T00:00:00+01:00"));
+        assert_eq!(calendar.bounds(Period::Day, yesterday, midnight - 1).unwrap().next, None);
+        assert_eq!(calendar.bounds(Period::Day, yesterday, midnight).unwrap().next, Some(midnight));
     }
 
     #[test]
@@ -231,11 +322,16 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_input_is_rejected_instead_of_overflowing() {
-        assert!(range(Period::Day, i64::MAX, 1).is_none());
-        assert!(range(Period::Day, i64::MIN, -1).is_none());
-        assert!(range(Period::Day, THURSDAY_NOON, i64::MIN).is_none());
-        assert!(range(Period::Day, THURSDAY_NOON, MAX_UTC_OFFSET_SECONDS + 1).is_none());
+    fn an_unusable_anchor_is_rejected_instead_of_overflowing() {
+        let calendar = Calendar::of_meter();
+        for period in PERIODS {
+            for anchor in [i64::MIN, -1, MAX_ANCHOR + 1, i64::MAX] {
+                assert!(calendar.bounds(period, anchor, now()).is_none());
+            }
+            for anchor in [0, MAX_ANCHOR] {
+                assert!(calendar.bounds(period, anchor, now()).is_some());
+            }
+        }
     }
 
     #[test]

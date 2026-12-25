@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { electricityDeltas, electricityTotals } from "../chart/deltas";
+import { electricityCosts, electricityUsage } from "../chart/usage";
 import { usageLineProps } from "../chart/usageLine";
 import { tooltipProps } from "../chart/tooltip";
 import { computeTicks, computeValueTicks, formatTick } from "../chart/ticks";
@@ -15,9 +15,8 @@ import {
 } from "../chart/electricity";
 import { computeYDomain } from "../chart/range";
 import { ZoomIconGutter } from "../chart/ZoomIconGutter";
-import type { ElectricityPoint, Period } from "../types";
+import type { ElectricitySeries } from "../types";
 import { formatEuro, formatMilli } from "../chart/format";
-import { electricityCosts } from "../chart/costs";
 import { useTariffs } from "../hooks/useTariffs";
 
 const ELECTRICITY_DETAIL_SERIES = [...ELECTRICITY_SERIES, ...ELECTRICITY_COMBINED_SERIES] as const;
@@ -43,24 +42,14 @@ function formatKwhWithEuro(wh: number, eur: number | undefined): string {
   return `${formatKwhSummary(wh)} (${formatEuro(eur)})`;
 }
 
-interface ElectricityChartProps {
-  period: Period;
-  start: number;
-  end: number;
-  baseline: ElectricityPoint | undefined;
-  points: ElectricityPoint[];
-}
-
-export function ElectricityChart({ period, start, end, baseline, points }: ElectricityChartProps) {
-  const deltaPoints = useMemo(() => electricityDeltas(points, baseline), [points, baseline]);
-  const totals = useMemo(() => electricityTotals(points, baseline), [points, baseline]);
+export function ElectricityChart({ series }: { series: ElectricitySeries }) {
+  const { period, start, end } = series;
+  const { buckets, total } = useMemo(() => electricityUsage(series), [series]);
   const tariffs = useTariffs();
-  const costs = useMemo(() => (tariffs ? electricityCosts(points, baseline, tariffs) : null), [points, baseline, tariffs]);
-  // A tariff's own total is what it cost net: used minus delivered back.
-  // `netEur` is null without tariffs, so `netEur?.t1` reads as undefined
-  // ("no price shown").
-  const netEur = costs && { t1: costs.importT1Eur - costs.exportT1Eur, t2: costs.importT2Eur - costs.exportT2Eur };
-  const domainY = useMemo(() => computeYDomain(deltaPoints, ELECTRICITY_KEYS, ELECTRICITY_Y_DOMAIN), [deltaPoints]);
+  // Null without tariffs, so `costs?.net_eur` reads as undefined ("no price
+  // shown").
+  const costs = useMemo(() => (tariffs ? electricityCosts(buckets, tariffs) : null), [buckets, tariffs]);
+  const domainY = useMemo(() => computeYDomain(buckets, ELECTRICITY_KEYS, ELECTRICITY_Y_DOMAIN), [buckets]);
   const {
     rangeX,
     rangeY,
@@ -104,15 +93,15 @@ export function ElectricityChart({ period, start, end, baseline, points }: Elect
       {/* Per tariff, delivered and used separately -- what's needed to price
           a period, since delivering and using are paid at different rates. */}
       <p className="register-totals">
-        T1: geleverd {formatKwhWithEuro(totals.exportT1Wh, costs?.exportT1Eur)}, verbruikt{" "}
-        {formatKwhWithEuro(totals.importT1Wh, costs?.importT1Eur)}, totaal {formatKwhWithEuro(totals.netT1Wh, netEur?.t1)}
+        T1: geleverd {formatKwhWithEuro(total.export_t1_wh, costs?.export_t1_eur)}, verbruikt{" "}
+        {formatKwhWithEuro(total.import_t1_wh, costs?.import_t1_eur)}, totaal {formatKwhWithEuro(total.net_t1_wh, costs?.net_t1_eur)}
       </p>
       <p className="register-totals">
-        T2: geleverd {formatKwhWithEuro(totals.exportT2Wh, costs?.exportT2Eur)}, verbruikt{" "}
-        {formatKwhWithEuro(totals.importT2Wh, costs?.importT2Eur)}, totaal {formatKwhWithEuro(totals.netT2Wh, netEur?.t2)}
+        T2: geleverd {formatKwhWithEuro(total.export_t2_wh, costs?.export_t2_eur)}, verbruikt{" "}
+        {formatKwhWithEuro(total.import_t2_wh, costs?.import_t2_eur)}, totaal {formatKwhWithEuro(total.net_t2_wh, costs?.net_t2_eur)}
       </p>
       <p className="net-total">
-        Totaal: {formatKwhWithEuro(totals.netT1Wh + totals.netT2Wh, netEur ? netEur.t1 + netEur.t2 : undefined)}
+        Totaal: {formatKwhWithEuro(total.net_wh, costs?.net_eur)}
       </p>
       <div className="series-toggle-row">
         {ELECTRICITY_DETAIL_SERIES.map((s) => {
@@ -144,7 +133,7 @@ export function ElectricityChart({ period, start, end, baseline, points }: Elect
         />
         <div className="chart-area-plot">
             <ResponsiveContainer width="100%" height={360}>
-              <LineChart data={deltaPoints} margin={CHART_MARGIN}>
+              <LineChart data={buckets} margin={CHART_MARGIN}>
                 <CartesianGrid strokeDasharray="3 3" />
                 <XAxis
                   dataKey="t"

@@ -80,6 +80,23 @@ fn open_day_file(dir: &Path, day: i64) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// Where completed day-files are archived.
+pub fn processed_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("processed")
+}
+
+/// Every day-file in `dir` with its `day_start`, in no particular order.
+pub fn day_files(dir: &Path) -> std::io::Result<Vec<(i64, PathBuf)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if let Some(day_start) = parse_day_file_name(&path) {
+            files.push((day_start, path));
+        }
+    }
+    Ok(files)
+}
+
 pub fn day_file_path(dir: &Path, day: i64) -> PathBuf {
     let date = chrono::DateTime::from_timestamp(day * SECONDS_PER_DAY, 0)
         .expect("day number in representable range")

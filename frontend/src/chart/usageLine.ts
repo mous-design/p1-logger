@@ -1,5 +1,5 @@
 // Electricity and gas arrive as one point per bucket (5 minutes or an hour,
-// see deltas.ts): what the register advanced since the previous bucket.
+// see usage.ts): what the register advanced since the previous bucket.
 // That's all the meter tells us -- not how the usage was spread across the
 // bucket. So the points are what the chart is about; the thin straight line
 // between them is only there to guide the eye, since loose dots are hard to

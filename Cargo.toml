@@ -1,6 +1,6 @@
 [package]
 name = "p1-logger"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 default-run = "p1-logger"
@@ -8,6 +8,7 @@ default-run = "p1-logger"
 [dependencies]
 serialport = { version = "4", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 log = "0.4.33"
 syslog = "7.0.0"

@@ -3,6 +3,17 @@
   "plugins": ["react", "typescript", "oxc"],
   "rules": {
     "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
+    "react/only-export-components": ["warn", { "allowConstantExport": true }],
+    "no-restricted-globals": [
+      "error",
+      { "name": "Date", "message": "It uses the viewer's time zone. Use localTime.ts, which uses the meter's." },
+      { "name": "Intl", "message": "It uses the viewer's time zone. Use localTime.ts, which uses the meter's." }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["src/localTime.ts", "src/**/*.test.ts"],
+      "rules": { "no-restricted-globals": "off" }
+    }
+  ]
 }

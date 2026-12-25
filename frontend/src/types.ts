@@ -1,4 +1,6 @@
-export type Period = "day" | "week" | "month" | "year" | "5year";
+/** In the order in which the period menu lists them. */
+export const PERIODS = ["day", "week", "month", "year", "5year"] as const;
+export type Period = (typeof PERIODS)[number];
 
 export type Metric = "power" | "electricity" | "gas";
 
@@ -17,18 +19,25 @@ export interface PowerPoint {
   max_w: number;
 }
 
-export interface PowerSeries {
+/** Where a period starts and ends, and where to go from there. */
+export interface PeriodBounds {
+  start: number;
+  /** Exclusive. */
+  end: number;
+  /** An anchor in the period before this one. */
+  previous: number;
+  /** An anchor in the period after this one; null if that hasn't started yet. */
+  next: number | null;
+}
+
+export interface PowerSeries extends PeriodBounds {
   metric: "power";
   period: Period;
-  start: number;
-  end: number;
   points: PowerPoint[];
 }
 
 export interface ElectricityPoint {
   t: number;
-  net_t1_wh: number;
-  net_t2_wh: number;
   /** Raw register readings at the end of the bucket. */
   import_t1_wh: number;
   export_t1_wh: number;
@@ -36,13 +45,11 @@ export interface ElectricityPoint {
   export_t2_wh: number;
 }
 
-export interface ElectricitySeries {
+export interface ElectricitySeries extends PeriodBounds {
   metric: "electricity";
   period: Period;
-  start: number;
-  end: number;
-  /** The register at `start` (the last bucket before it); absent if the
-   * hour before `start` has no data -- see deltas.ts for why this isn't just
+  /** The register at `start` (the last bucket before it); absent if nothing
+   * was recorded before `start` -- see usage.ts for why this isn't just
    * points[0]. */
   baseline?: ElectricityPoint;
   points: ElectricityPoint[];
@@ -53,11 +60,9 @@ export interface GasPoint {
   import_dm3: number;
 }
 
-export interface GasSeries {
+export interface GasSeries extends PeriodBounds {
   metric: "gas";
   period: Period;
-  start: number;
-  end: number;
   /** Same as ElectricitySeries.baseline. */
   baseline?: GasPoint;
   points: GasPoint[];
@@ -91,7 +96,7 @@ export interface ElectricityPrices {
 }
 
 /** One contract period from p1-web's config. `from`/`until` are inclusive
- * local calendar days ("YYYY-MM-DD"); null only on the first period's `from`
+ * calendar days at the meter ("YYYY-MM-DD"); null only on the first period's `from`
  * and the last period's `until`. The server guarantees the periods join up
  * without gaps or overlaps, so every moment falls in exactly one. */
 export interface TariffPeriod {

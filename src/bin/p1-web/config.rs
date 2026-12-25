@@ -14,8 +14,8 @@ pub struct Config {
 
 /// One contract period's prices. Together the periods cover the whole
 /// timeline without gaps or overlaps (see `validate`), so every hour of data
-/// has exactly one applicable price. Days are the viewer's local calendar
-/// days -- the browser, which knows the local timezone, does the matching.
+/// has exactly one applicable price. Days are calendar days at the meter; the
+/// frontend does the matching.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TariffPeriod {

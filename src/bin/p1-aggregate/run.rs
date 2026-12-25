@@ -1,4 +1,4 @@
-use p1_logger::{aggregate, db, migration};
+use p1_logger::{aggregate, db};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -7,15 +7,14 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Scans `data_dir` for day-files, computes and writes each completed day's
 /// aggregates into `aggregates_conn`, archives what it can into
-/// `processed/`, upgrades history left by an older release, and (if
-/// `retention_days` is set) prunes archived day-files past the retention
-/// window.
+/// `processed/`, and (if `retention_days` is set) prunes archived day-files
+/// past the retention window.
 pub fn run(data_dir: PathBuf, retention_days: Option<u32>, mut aggregates_conn: Connection) -> ExitCode {
     let today_start = current_utc_day_start();
-    let processed_dir = data_dir.join("processed");
+    let processed_dir = db::processed_dir(&data_dir);
     std::fs::create_dir_all(&processed_dir).expect("failed to create processed dir");
 
-    let mut day_files = collect_day_files(&data_dir).expect("failed to scan data-dir");
+    let mut day_files = db::day_files(&data_dir).expect("failed to scan data-dir");
     day_files.sort_unstable_by_key(|(day_start, _)| *day_start);
 
     for (day_start, path) in &day_files {
@@ -26,11 +25,6 @@ pub fn run(data_dir: PathBuf, retention_days: Option<u32>, mut aggregates_conn: 
             // and move on, the file stays put and gets retried next run.
             Err(err) => log::error!("failed to process {}: {err}", path.display()),
         }
-    }
-
-    // Before pruning: it still uses the archived day-files.
-    if let Err(err) = migration::move_hourly_meter_tables(&mut aggregates_conn, &processed_dir) {
-        log::error!("failed to upgrade the old hourly tables: {err}");
     }
 
     if let Some(retention_days) = retention_days {
@@ -121,17 +115,6 @@ fn process_day(
     }
     std::fs::rename(path, archive_path)?;
     Ok(true)
-}
-
-fn collect_day_files(dir: &Path) -> std::io::Result<Vec<(i64, PathBuf)>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if let Some(day_start) = db::parse_day_file_name(&path) {
-            files.push((day_start, path));
-        }
-    }
-    Ok(files)
 }
 
 fn current_utc_day_start() -> i64 {

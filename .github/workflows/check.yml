@@ -10,15 +10,12 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    env:
-      # Pinned, so a new Rust release with extra lints can't fail an
-      # unchanged commit. Raise it together with the local toolchain.
-      RUSTUP_TOOLCHAIN: 1.92.0
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          node-version-file: .node-version
+      # Installs what rust-toolchain.toml asks for.
+      - run: rustup toolchain install
       - run: ./run npm ci
       - run: ./run check
