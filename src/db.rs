@@ -1,29 +1,29 @@
+use crate::calendar::Calendar;
 use crate::parser::{Record, Telegram};
+use chrono::NaiveDate;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
-const SECONDS_PER_DAY: i64 = 86_400;
-
-/// Raw-reading store, one SQLite file per UTC calendar day. A day boundary
-/// is a fixed-size epoch division (`timestamp.div_euclid(86_400)`), not a
-/// local-time midnight -- that sidesteps the exact DST ambiguity the
-/// parser's timestamp handling already had to deal with.
+/// Raw-reading store, one SQLite file per calendar day at the meter. A day on
+/// which the clocks change gives a file of 23 or 25 hours; the timestamps in
+/// it are UTC, so no hour is lost or doubled.
 ///
 /// Pruning old day-files and building aggregates is out of scope here by
-/// design: that's the future `p1-aggregate` binary's job, not the writer's.
+/// design: that's `p1-aggregate`'s job, not the writer's.
 pub struct RawStore {
     dir: PathBuf,
-    open: Option<(i64, Connection)>,
+    calendar: Calendar,
+    open: Option<(NaiveDate, Connection)>,
 }
 
 impl RawStore {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, open: None }
+        Self { dir, calendar: Calendar::of_meter(), open: None }
     }
 
     /// Inserts every record from one telegram in a single transaction, so a
     /// crash mid-batch loses the whole telegram rather than part of it.
-    /// Bucketed by the telegram's own timestamp (not a record's), since
+    /// Filed by the telegram's own timestamp (not a record's), since
     /// OBIS-code order isn't spec-guaranteed and the gas reading can carry
     /// a slightly different timestamp of its own -- so right around
     /// midnight, a gas record may land in the "wrong" day-file by a few
@@ -35,7 +35,7 @@ impl RawStore {
             return Ok(());
         }
 
-        let day = telegram.timestamp.div_euclid(SECONDS_PER_DAY);
+        let day = self.calendar.date_of(telegram.timestamp);
         let is_correct_day_open = match &self.open {
             Some((open_day, _)) => *open_day == day,
             None => false,
@@ -60,7 +60,7 @@ fn insert_records(conn: &mut Connection, records: &[Record]) -> rusqlite::Result
     tx.commit()
 }
 
-fn open_day_file(dir: &Path, day: i64) -> rusqlite::Result<Connection> {
+fn open_day_file(dir: &Path, day: NaiveDate) -> rusqlite::Result<Connection> {
     let conn = Connection::open(day_file_path(dir, day))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // WAL's own default sync setting is safe under crashes/power loss
@@ -85,31 +85,28 @@ pub fn processed_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("processed")
 }
 
-/// Every day-file in `dir` with its `day_start`, in no particular order.
-pub fn day_files(dir: &Path) -> std::io::Result<Vec<(i64, PathBuf)>> {
+/// Every day-file in `dir` with its date, in no particular order.
+pub fn day_files(dir: &Path) -> std::io::Result<Vec<(NaiveDate, PathBuf)>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if let Some(day_start) = parse_day_file_name(&path) {
-            files.push((day_start, path));
+        if let Some(day) = parse_day_file_name(&path) {
+            files.push((day, path));
         }
     }
     Ok(files)
 }
 
-pub fn day_file_path(dir: &Path, day: i64) -> PathBuf {
-    let date = chrono::DateTime::from_timestamp(day * SECONDS_PER_DAY, 0)
-        .expect("day number in representable range")
-        .format("%Y-%m-%d");
-    dir.join(format!("{date}.sqlite3"))
+pub fn day_file_path(dir: &Path, day: NaiveDate) -> PathBuf {
+    dir.join(format!("{}.sqlite3", day.format("%Y-%m-%d")))
 }
 
-/// The reverse of `day_file_path`: reads the `YYYY-MM-DD` date out of a raw
-/// day-file's name and returns its UTC midnight as an epoch timestamp
-/// (`day_start`; the day's range is `[day_start, day_start + 86_400)`).
-/// `None` for anything that isn't one of our own day-files (e.g.
+/// The reverse of `day_file_path`: reads the date out of a raw day-file's
+/// name. `None` for anything that isn't one of our own day-files (e.g.
 /// `aggregates.sqlite3`), so callers can filter a directory listing with it.
-pub fn parse_day_file_name(path: &Path) -> Option<i64> {
+///
+/// The date is the local day at the meter.
+pub fn parse_day_file_name(path: &Path) -> Option<NaiveDate> {
     // WAL mode leaves `<name>.sqlite3-wal`/`-shm` sidecar files next to the
     // real database. Their `file_stem()` is still the plain date (stem-splitting
     // only looks at the last '.'), so the extension must be checked too --
@@ -117,9 +114,7 @@ pub fn parse_day_file_name(path: &Path) -> Option<i64> {
     if path.extension().and_then(|ext| ext.to_str()) != Some("sqlite3") {
         return None;
     }
-    let stem = path.file_stem()?.to_str()?;
-    let date = chrono::NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok()?;
-    Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp())
+    NaiveDate::parse_from_str(path.file_stem()?.to_str()?, "%Y-%m-%d").ok()
 }
 
 /// Completes a late day-file with the readings of the same day's archive, so
@@ -167,13 +162,10 @@ mod tests {
     #[test]
     fn parse_day_file_name_round_trips_with_day_file_path() {
         let dir = Path::new("data");
-        let path = day_file_path(dir, 0); // epoch day 0 = 1970-01-01
-        assert_eq!(parse_day_file_name(&path), Some(0));
-
-        // 2026-07-12 14:31:15 UTC, same day used throughout the other tests
-        let day = 1_783_866_675_i64.div_euclid(SECONDS_PER_DAY);
+        let day = "2026-07-12".parse().unwrap();
         let path = day_file_path(dir, day);
-        assert_eq!(parse_day_file_name(&path), Some(day * SECONDS_PER_DAY));
+        assert_eq!(path, dir.join("2026-07-12.sqlite3"));
+        assert_eq!(parse_day_file_name(&path), Some(day));
     }
 
     #[test]
@@ -211,13 +203,15 @@ mod tests {
     }
 
     #[test]
-    fn rotates_to_a_new_file_when_the_day_changes() {
+    fn rotates_to_a_new_file_at_midnight_at_the_meter() {
         let dir = std::env::temp_dir().join(format!("p1-logger-db-test-rotate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let midnight = chrono::DateTime::parse_from_rfc3339("2026-07-13T00:00:00+02:00").unwrap().timestamp();
 
         let mut store = RawStore::new(dir.clone());
-        store.insert(&telegram_at(1_783_866_675, "P-import", 1)).unwrap(); // 2026-07-12
-        store.insert(&telegram_at(1_783_866_675 + SECONDS_PER_DAY, "P-import", 2)).unwrap(); // 2026-07-13
+        store.insert(&telegram_at(midnight - 1, "P-import", 1)).unwrap();
+        assert!(!dir.join("2026-07-13.sqlite3").exists());
+        store.insert(&telegram_at(midnight, "P-import", 2)).unwrap();
 
         assert!(dir.join("2026-07-12.sqlite3").exists());
         assert!(dir.join("2026-07-13.sqlite3").exists());

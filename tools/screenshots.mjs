@@ -26,6 +26,10 @@ const DASHBOARD_UNTIL_HOUR = 17.5;
 // difference.
 const VIEWER_TIME_ZONE = "America/New_York";
 
+const METER_TIME_ZONE = JSON.parse(readFileSync("frontend/src/meter.json", "utf8")).timeZone;
+// Swedish dates are written as YYYY-MM-DD.
+const dayFileDate = new Intl.DateTimeFormat("sv-SE", { timeZone: METER_TIME_ZONE });
+
 const STEP_SECONDS = 5;
 const SECONDS_PER_DAY = 86_400;
 
@@ -74,7 +78,7 @@ function simulateDay(dataDir, midnight, untilHour, random) {
   let gas = 123456;
   let cloud = 1;
   let cloudTarget = 1;
-  const rowsPerUtcDay = new Map();
+  const rowsPerDay = new Map();
   const start = epoch(midnight);
   for (let t = start - 3600; t < start + untilHour * 3600; t += STEP_SECONDS) {
     const hour = (((t - start) / 3600) + 24) % 24;
@@ -88,15 +92,15 @@ function simulateDay(dataDir, midnight, untilHour, random) {
     registers[`E-${net > 0 ? "import" : "export"}-${tariff}`] += (Math.abs(net) * STEP_SECONDS) / 3600;
     gas += (sumActive(GAS_USE, hour) * STEP_SECONDS) / 3600;
 
-    const utcDay = new Date(t * 1000).toISOString().slice(0, 10);
-    if (!rowsPerUtcDay.has(utcDay)) rowsPerUtcDay.set(utcDay, []);
-    const rows = rowsPerUtcDay.get(utcDay);
+    const day = dayFileDate.format(t * 1000);
+    if (!rowsPerDay.has(day)) rowsPerDay.set(day, []);
+    const rows = rowsPerDay.get(day);
     rows.push(["P-import", t, Math.max(net, 0)], ["P-export", t, Math.max(-net, 0)]);
     for (const [type, value] of Object.entries(registers)) rows.push([type, t, Math.floor(value)]);
     if (t % 300 === 0) rows.push(["G-import", t, Math.floor(gas)]);
   }
-  for (const [utcDay, rows] of rowsPerUtcDay) {
-    const db = new DatabaseSync(join(dataDir, `${utcDay}.sqlite3`));
+  for (const [day, rows] of rowsPerDay) {
+    const db = new DatabaseSync(join(dataDir, `${day}.sqlite3`));
     db.exec("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL)");
     db.exec("CREATE INDEX idx_readings_type_timestamp ON readings (type, timestamp)");
     const insert = db.prepare("INSERT INTO readings VALUES (?, ?, ?)");
@@ -221,6 +225,7 @@ async function main() {
             detail("electricity", "5year", "usage-5year"),
             detail("gas", "day", "gas"),
             detail("power", "day", "power"),
+            detail("power", "month", "power-month"),
           ]
         : []),
     ]);

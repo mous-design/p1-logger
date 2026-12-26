@@ -1,5 +1,5 @@
-# Runs the aggregator hourly. Re-running is cheap and idempotent (delete +
-# fresh insert per day), so "today" just gets progressively fresher
+# Runs the aggregator hourly. Re-running is cheap and idempotent (every
+# bucket is replaced), so "today" just gets progressively fresher
 # aggregates each hour rather than waiting for the day to fully close.
 #
 # /etc/cron.d files are ignored by cron unless owned by root and not

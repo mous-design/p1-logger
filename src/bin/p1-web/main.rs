@@ -56,7 +56,7 @@ fn main() -> std::process::ExitCode {
         aggregates_path: args.data_dir.join("aggregates.sqlite3"),
         data_dir: args.data_dir,
         tariffs: config.and_then(|config| config.tariffs),
-        calendar: period::Calendar::of_meter(),
+        calendar: p1_logger::calendar::Calendar::of_meter(),
     };
     match run::run(&args.bind_addr, state) {
         Ok(()) => std::process::ExitCode::SUCCESS,

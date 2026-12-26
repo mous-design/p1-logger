@@ -39,7 +39,7 @@ Usage:
   ./run pi-sql <query> [<day>]
                         Run a read-only SQL query on $PI_HOST: on
                         aggregates.sqlite3, or on the raw day-file of <day>
-                        (UTC, YYYY-MM-DD), archived or not.
+                        (YYYY-MM-DD), archived or not.
   ./run screenshots [<dir>]
                         retake the README images in docs/ from a simulated
                         sunny day (macOS, needs Google Chrome). With <dir>,

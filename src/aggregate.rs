@@ -1,9 +1,10 @@
-use rusqlite::{Connection, Result};
+use crate::calendar::Calendar;
+use chrono::{Days, NaiveDate};
+use rusqlite::{Connection, Result, Transaction};
 use std::collections::HashMap;
 use std::path::Path;
 
 const SECONDS_PER_MINUTE: i64 = 60;
-const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Bucket size of the meter-register tables (`meter_electricity_5min`,
 /// `meter_gas_5min`). Five minutes because that's how often the gas meter
@@ -32,12 +33,11 @@ pub struct GasMeterBucket {
     pub import_dm3: i64,
 }
 
-/// Everything computed for one calendar day, ready to write in one transaction.
-pub struct DayAggregate {
-    pub power_1min: Vec<PowerBucket>,
-    pub power_1day: Vec<PowerBucket>,
-    pub meter_electricity_5min: Vec<ElectricityMeterBucket>,
-    pub meter_gas_5min: Vec<GasMeterBucket>,
+/// The buckets that the readings of one raw day-file fill.
+struct DayFileBuckets {
+    power_1min: Vec<PowerBucket>,
+    meter_electricity_5min: Vec<ElectricityMeterBucket>,
+    meter_gas_5min: Vec<GasMeterBucket>,
 }
 
 /// Reads every (timestamp, value) row for one OBIS-derived type, in
@@ -79,7 +79,7 @@ fn dedup_last_per_timestamp(series: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
 /// unexpected.
 ///
 /// `quiet` suppresses the anomaly warnings below without changing what gets
-/// computed -- see `write_day`'s doc comment for why: today's still-growing
+/// computed -- see `store_day_file`'s doc comment for why: today's still-growing
 /// file gets recomputed hourly, so every anomaly in it (real or just a
 /// symptom of the day being incomplete) would otherwise get logged again
 /// and again, all day, for the exact same underlying cause.
@@ -123,10 +123,8 @@ fn net_series_sorted(conn: &Connection, import_kind: &str, export_kind: &str, qu
 }
 
 /// Buckets an ordered (timestamp, value) series into fixed-size,
-/// bucket-aligned windows with min/avg/max. Used for both `power_1min`
-/// (bucket_size = 60) and `power_1day` (bucket_size = 86_400) -- same
-/// computation, just a different window.
-pub fn bucket_power(series: &[(i64, i64)], bucket_size: i64) -> Vec<PowerBucket> {
+/// bucket-aligned windows with min/avg/max.
+fn bucket_power(series: &[(i64, i64)], bucket_size: i64) -> Vec<PowerBucket> {
     let mut buckets: Vec<PowerBucket> = Vec::new();
     let mut current_start: i64 = i64::MIN; // i64::MIN as "no bucket started yet" sentinel
     let mut min_w = i64::MAX;
@@ -256,18 +254,12 @@ fn gas_meter_buckets(conn: &Connection) -> Result<Vec<GasMeterBucket>> {
     Ok(buckets.into_iter().map(|(bucket_start, import_dm3)| GasMeterBucket { bucket_start, import_dm3 }).collect())
 }
 
-/// Computes every aggregate for one raw day-file's connection. `quiet`: see
-/// `write_day`'s doc comment -- pass `true` while a day is still "today"
-/// (recomputed hourly, so its own anomalies would otherwise repeat all day),
-/// `false` for its one-time, final computation right before archiving.
-pub fn compute_day(conn: &Connection, quiet: bool) -> Result<DayAggregate> {
-    let net = net_series_sorted(conn, "P-import", "P-export", quiet)?;
-    Ok(DayAggregate {
-        power_1min: bucket_power(&net, SECONDS_PER_MINUTE),
-        power_1day: bucket_power(&net, SECONDS_PER_DAY),
-        meter_electricity_5min: electricity_meter_buckets(conn, quiet)?,
-        meter_gas_5min: gas_meter_buckets(conn)?,
-    })
+fn compute_buckets(raw_conn: &Connection, quiet: bool) -> Result<DayFileBuckets> {
+    let net = net_series_sorted(raw_conn, "P-import", "P-export", quiet)?;
+    let meter_electricity_5min = electricity_meter_buckets(raw_conn, quiet)?;
+    let mut meter_gas_5min = gas_meter_buckets(raw_conn)?;
+    drop_misdated_gas(&mut meter_gas_5min, &meter_electricity_5min, quiet);
+    Ok(DayFileBuckets { power_1min: bucket_power(&net, SECONDS_PER_MINUTE), meter_electricity_5min, meter_gas_5min })
 }
 
 pub fn open_aggregates_db(path: &Path) -> Result<Connection> {
@@ -302,172 +294,114 @@ pub fn open_aggregates_db(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn in_day_range(bucket_start: i64, day_start: i64, day_end: i64) -> bool {
-    bucket_start >= day_start && bucket_start < day_end
-}
-
-/// How far outside `[day_start, day_end)` a bucket_start sits, in seconds.
-/// Only meaningful (and only ever called) when `bucket_start` is already
-/// known to be outside that range.
-fn distance_outside_range(bucket_start: i64, day_start: i64, day_end: i64) -> i64 {
-    if bucket_start < day_start { day_start - bucket_start } else { bucket_start - day_end }
-}
-
-/// Gas readings carry their own embedded timestamp (see `db.rs`), which
-/// lags behind the telegram timestamp that decided which day-file they were
-/// written to: the meter captures gas every 5 minutes, and every telegram in
+/// Gas readings carry their own timestamp (see `db.rs`), which lags behind the
+/// telegram's: the meter captures gas every 5 minutes, and every telegram in
 /// between repeats the last capture. So a day-file's first telegrams still
-/// carry the previous day's 23:55 capture, closing the 23:50 bucket (see
-/// `gas_bucket_start`) -- 10 minutes before `day_start` -- and its 00:00
-/// capture closes the 23:55 bucket. 15 minutes covers both, plus one missed
-/// capture, while still flagging anything further off as a real anomaly.
-///
-/// (An earlier version of this comment claimed the meter updates gas hourly,
-/// with ~1 hour of lag after midnight. That was an artefact of the then-hourly
-/// buckets flooring a 23:55 capture into the 23:00 hour, not the meter.)
-///
-/// The bucket closing a day (23:55) therefore only ever comes from the next
-/// day's file -- see `write_day` for how that one still gets written.
-const GAS_BOUNDARY_TOLERANCE_SECONDS: i64 = 15 * SECONDS_PER_MINUTE;
+/// carry the 23:55 capture of the day before, closing the 23:50 bucket (see
+/// `gas_bucket_start`) -- 10 minutes before the file's first telegram. 15
+/// minutes covers that, plus one missed capture.
+const GAS_LAG_TOLERANCE_SECONDS: i64 = 15 * SECONDS_PER_MINUTE;
 
-/// Replaces one day's worth of aggregate rows in a single transaction:
-/// idempotent by construction (delete then insert, not "insert if
-/// missing"; the day's last gas buckets are the exception, see below), so
-/// re-running after a crash -- or just re-running at all -- always converges
-/// to the same correct state instead of needing to reason about partial
-/// completion.
-///
-/// Buckets outside `[day_start, day_end)` are dropped, not inserted: a
-/// record can land in the "wrong" day-file by a few seconds when its own
-/// timestamp (e.g. the gas reading) disagrees with the telegram timestamp
-/// that decided which file it was written to (see `db.rs`). Such a stray
-/// record only ever covers a sliver of its real bucket -- the neighbouring
-/// day-file holds the rest of that bucket and produces the real,
-/// complete bucket for it. Inserting the stray one anyway would either
-/// collide with that real row (UNIQUE constraint failure) or silently
-/// overwrite it with a far-less-complete value.
-///
-/// `power_1min`/`power_1day`/`meter_electricity_5min` always warn when this
-/// happens -- there's no legitimate reason for those to ever land near a
-/// boundary, since they're all bucketed by the telegram's own timestamp.
-/// `meter_gas_5min` is the one exception: its own timestamp is expected to lag
-/// the telegram's by up to `GAS_BOUNDARY_TOLERANCE_SECONDS`, so that much
-/// drift isn't an anomaly, and only anything further out gets logged. And
-/// within that lag, a bucket *before* `day_start` isn't dropped but written
-/// if the previous day doesn't have it yet: the previous day's last bucket
-/// is closed by a capture only this day's file holds (see
-/// `GAS_BOUNDARY_TOLERANCE_SECONDS`), so without this it would never exist.
-/// Any other bucket in that range is a repeat of a capture the previous
-/// day's file has too, so whichever got there first holds the same value.
-/// Rewriting the previous day afterwards doesn't undo that: gas buckets within
-/// the tolerance before `day_end` are overwritten if `data` has them, but never
-/// deleted, because they may have come from the next day's file.
-///
-/// `quiet` suppresses all of the above warnings (not the dropping itself,
-/// which always happens regardless): a day that's still "today" gets
-/// recomputed and rewritten every hour by the cron job, so anything
-/// anomalous in it -- real or just a symptom of the day being incomplete --
-/// would otherwise get logged again on every single one of those hourly
-/// runs, all pointing at the exact same underlying cause. Pass `true` while
-/// `day_start >= today_start`, `false` for a day's one-time, final write
-/// right before it gets archived -- that way every real anomaly still
-/// surfaces exactly once, on the run where it actually matters, instead of
-/// up to ~24 times or not at all.
-pub fn write_day(
-    aggregates_conn: &mut Connection,
-    day_start: i64,
-    day_end: i64,
-    data: &DayAggregate,
-    quiet: bool,
-) -> Result<()> {
-    let tx = aggregates_conn.transaction()?;
-    {
-        tx.execute("DELETE FROM power_1min WHERE bucket_start >= ?1 AND bucket_start < ?2", (day_start, day_end))?;
-        tx.execute("DELETE FROM power_1day WHERE bucket_start >= ?1 AND bucket_start < ?2", (day_start, day_end))?;
-        tx.execute(
-            "DELETE FROM meter_electricity_5min WHERE bucket_start >= ?1 AND bucket_start < ?2",
-            (day_start, day_end),
-        )?;
-        tx.execute(
-            "DELETE FROM meter_gas_5min WHERE bucket_start >= ?1 AND bucket_start < ?2",
-            (day_start, day_end - GAS_BOUNDARY_TOLERANCE_SECONDS),
-        )?;
-
-        let mut power_1min_stmt =
-            tx.prepare_cached("INSERT INTO power_1min (bucket_start, min_w, avg_w, max_w) VALUES (?1, ?2, ?3, ?4)")?;
-        for bucket in &data.power_1min {
-            if !in_day_range(bucket.bucket_start, day_start, day_end) {
-                if !quiet {
-                    log::warn!("power_1min bucket {} outside [{day_start}, {day_end}); dropped", bucket.bucket_start);
-                }
-                continue;
-            }
-            power_1min_stmt.execute((bucket.bucket_start, bucket.min_w, bucket.avg_w, bucket.max_w))?;
+/// Drops gas buckets that don't fit the time of the file's telegrams, taken
+/// from its electricity buckets. Such a timestamp is an anomaly, and storing
+/// it could give a chart a baseline from the wrong time.
+fn drop_misdated_gas(gas: &mut Vec<GasMeterBucket>, electricity: &[ElectricityMeterBucket], quiet: bool) {
+    let (Some(first), Some(last)) = (electricity.first(), electricity.last()) else {
+        if !quiet && !gas.is_empty() {
+            log::warn!("{} gas buckets without any electricity to date them by; dropped", gas.len());
         }
-        drop(power_1min_stmt);
-
-        let mut power_1day_stmt =
-            tx.prepare_cached("INSERT INTO power_1day (bucket_start, min_w, avg_w, max_w) VALUES (?1, ?2, ?3, ?4)")?;
-        for bucket in &data.power_1day {
-            if !in_day_range(bucket.bucket_start, day_start, day_end) {
-                if !quiet {
-                    log::warn!("power_1day bucket {} outside [{day_start}, {day_end}); dropped", bucket.bucket_start);
-                }
-                continue;
-            }
-            power_1day_stmt.execute((bucket.bucket_start, bucket.min_w, bucket.avg_w, bucket.max_w))?;
-        }
-        drop(power_1day_stmt);
-
-        let mut electricity_stmt = tx.prepare_cached(
-            "INSERT INTO meter_electricity_5min \
-             (bucket_start, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-        )?;
-        for bucket in &data.meter_electricity_5min {
-            if !in_day_range(bucket.bucket_start, day_start, day_end) {
-                if !quiet {
-                    log::warn!(
-                        "meter_electricity_5min bucket {} outside [{day_start}, {day_end}); dropped",
-                        bucket.bucket_start
-                    );
-                }
-                continue;
-            }
-            electricity_stmt.execute((
+        gas.clear();
+        return;
+    };
+    let expected = first.bucket_start - GAS_LAG_TOLERANCE_SECONDS..=last.bucket_start;
+    gas.retain(|bucket| {
+        let fits = expected.contains(&bucket.bucket_start);
+        if !fits && !quiet {
+            log::warn!(
+                "meter_gas_5min bucket {} doesn't fit the telegrams, which run from {} to {}; dropped",
                 bucket.bucket_start,
-                bucket.import_t1_wh,
-                bucket.export_t1_wh,
-                bucket.import_t2_wh,
-                bucket.export_t2_wh,
-            ))?;
+                first.bucket_start,
+                last.bucket_start + METER_BUCKET_SECONDS
+            );
         }
-        drop(electricity_stmt);
+        fits
+    });
+}
 
-        let mut gas_stmt =
-            tx.prepare_cached("INSERT OR REPLACE INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)")?;
-        let mut gas_previous_day_stmt =
-            tx.prepare_cached("INSERT OR IGNORE INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)")?;
-        for bucket in &data.meter_gas_5min {
-            if !in_day_range(bucket.bucket_start, day_start, day_end) {
-                let distance = distance_outside_range(bucket.bucket_start, day_start, day_end);
-                if bucket.bucket_start < day_start && distance <= GAS_BOUNDARY_TOLERANCE_SECONDS {
-                    gas_previous_day_stmt.execute((bucket.bucket_start, bucket.import_dm3))?;
-                    continue;
-                }
-                if distance > GAS_BOUNDARY_TOLERANCE_SECONDS && !quiet {
-                    log::warn!(
-                        "meter_gas_5min bucket {} outside [{day_start}, {day_end}) by {distance}s -- \
-                         further than the expected M-Bus lag near a day boundary; dropped",
-                        bucket.bucket_start
-                    );
-                }
-                continue;
-            }
-            gas_stmt.execute((bucket.bucket_start, bucket.import_dm3))?;
-        }
-    }
+/// Aggregates one raw day-file, in a single transaction. It makes no
+/// difference which stretch of time the file covers: every bucket it fills
+/// replaces the stored one, and then every day at the meter that its minutes
+/// fall in is rebuilt.
+///
+/// Running it again gives the same result. Nothing has to be deleted first,
+/// because readings are only ever added to a day-file, so a bucket that was
+/// filled before is filled again.
+///
+/// Two files can hold the same gas capture, at the end of one and the start of
+/// the next. It gives both the same value, so their order doesn't matter.
+///
+/// `quiet` suppresses the warnings about anomalies in the readings, not the
+/// way they are handled. Today's file is processed again every hour, so
+/// anything anomalous in it -- real or just a symptom of the day being
+/// incomplete -- would otherwise get logged on every one of those runs. Pass
+/// `false` for a day's last run, right before it gets archived: that way every
+/// real anomaly still surfaces exactly once.
+pub fn store_day_file(aggregates_conn: &mut Connection, raw_conn: &Connection, quiet: bool) -> Result<()> {
+    let buckets = compute_buckets(raw_conn, quiet)?;
+    let tx = aggregates_conn.transaction()?;
+    write_buckets(&tx, &buckets)?;
+    rebuild_power_days(&tx, buckets.power_1min.iter().map(|bucket| bucket.bucket_start))?;
     tx.commit()
+}
+
+fn write_buckets(tx: &Transaction, buckets: &DayFileBuckets) -> Result<()> {
+    let mut power_stmt =
+        tx.prepare("INSERT OR REPLACE INTO power_1min (bucket_start, min_w, avg_w, max_w) VALUES (?1, ?2, ?3, ?4)")?;
+    for bucket in &buckets.power_1min {
+        power_stmt.execute((bucket.bucket_start, bucket.min_w, bucket.avg_w, bucket.max_w))?;
+    }
+
+    let mut electricity_stmt = tx.prepare(
+        "INSERT OR REPLACE INTO meter_electricity_5min \
+         (bucket_start, import_t1_wh, export_t1_wh, import_t2_wh, export_t2_wh) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for bucket in &buckets.meter_electricity_5min {
+        electricity_stmt.execute((
+            bucket.bucket_start,
+            bucket.import_t1_wh,
+            bucket.export_t1_wh,
+            bucket.import_t2_wh,
+            bucket.export_t2_wh,
+        ))?;
+    }
+
+    let mut gas_stmt =
+        tx.prepare("INSERT OR REPLACE INTO meter_gas_5min (bucket_start, import_dm3) VALUES (?1, ?2)")?;
+    for bucket in &buckets.meter_gas_5min {
+        gas_stmt.execute((bucket.bucket_start, bucket.import_dm3))?;
+    }
+    Ok(())
+}
+
+/// Rebuilds `power_1day` for the days at the meter that these minutes fall
+/// in, from all of `power_1min`. `minutes` are the starts of stored buckets,
+/// in ascending order.
+pub fn rebuild_power_days(tx: &Transaction, minutes: impl Iterator<Item = i64>) -> Result<()> {
+    let calendar = Calendar::of_meter();
+    let mut days: Vec<NaiveDate> = minutes.map(|minute| calendar.date_of(minute)).collect();
+    days.dedup();
+
+    // Every minute counts equally, however many telegrams it has.
+    let mut stmt = tx.prepare(
+        "INSERT OR REPLACE INTO power_1day (bucket_start, min_w, avg_w, max_w)
+         SELECT ?1, MIN(min_w), CAST(ROUND(AVG(avg_w)) AS INTEGER), MAX(max_w)
+         FROM power_1min WHERE bucket_start >= ?1 AND bucket_start < ?2",
+    )?;
+    for day in days {
+        stmt.execute((calendar.day_start(day), calendar.day_start(day + Days::new(1))))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -516,15 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn day_bucket_size_gives_one_bucket_for_a_whole_day() {
-        let series = vec![(0, 100), (43_200, 300), (86_399, 50)];
-        let buckets = bucket_power(&series, SECONDS_PER_DAY);
-        assert_eq!(buckets.len(), 1);
-        assert_eq!(buckets[0].min_w, 50);
-        assert_eq!(buckets[0].max_w, 300);
-    }
-
-    #[test]
     fn schema_creates_all_four_tables() {
         let path = fresh_db_path("schema");
 
@@ -541,168 +466,96 @@ mod tests {
         fs::remove_file(&path).unwrap();
     }
 
-    #[test]
-    fn write_day_is_idempotent_on_rerun() {
-        let path = fresh_db_path("idempotent");
-        let mut conn = open_aggregates_db(&path).unwrap();
-
-        let data = DayAggregate {
-            power_1min: vec![PowerBucket { bucket_start: 0, min_w: 1, avg_w: 2, max_w: 3 }],
-            power_1day: vec![PowerBucket { bucket_start: 0, min_w: 1, avg_w: 2, max_w: 3 }],
-            meter_electricity_5min: vec![],
-            meter_gas_5min: vec![],
-        };
-
-        write_day(&mut conn, 0, SECONDS_PER_DAY, &data, false).unwrap();
-        write_day(&mut conn, 0, SECONDS_PER_DAY, &data, false).unwrap();
-
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM power_1min", [], |row| row.get(0)).unwrap();
-        assert_eq!(count, 1, "rerunning must not duplicate rows");
-
-        drop(conn);
-        fs::remove_file(&path).unwrap();
+    fn at(rfc3339: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(rfc3339).unwrap().timestamp()
     }
 
-    #[test]
-    fn write_day_drops_buckets_outside_its_own_range_instead_of_colliding() {
-        // A stray boundary record (e.g. a gas reading whose own timestamp
-        // disagrees with the telegram timestamp that filed it) can produce a
-        // computed bucket for the *next* day. Simulates that: day 0 computes
-        // one in-range bucket plus one stray bucket landing exactly at the
-        // next day's bucket_start.
-        let path = fresh_db_path("boundary");
-        let mut conn = open_aggregates_db(&path).unwrap();
-
-        let day0 = DayAggregate {
-            power_1min: vec![],
-            power_1day: vec![],
-            meter_electricity_5min: vec![],
-            meter_gas_5min: vec![
-                GasMeterBucket { bucket_start: 0, import_dm3: 100 },
-                GasMeterBucket { bucket_start: SECONDS_PER_DAY, import_dm3: 999 }, // stray, belongs to day 1
-            ],
-        };
-        write_day(&mut conn, 0, SECONDS_PER_DAY, &day0, false).unwrap();
-
-        // Day 1's own, correct, in-range value for that same bucket_start.
-        let day1 = DayAggregate {
-            power_1min: vec![],
-            power_1day: vec![],
-            meter_electricity_5min: vec![],
-            meter_gas_5min: vec![GasMeterBucket { bucket_start: SECONDS_PER_DAY, import_dm3: 200 }],
-        };
-        write_day(&mut conn, SECONDS_PER_DAY, 2 * SECONDS_PER_DAY, &day1, false).unwrap();
-
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM meter_gas_5min", [], |row| row.get(0)).unwrap();
-        assert_eq!(count, 2, "one row per real day, stray boundary bucket must not add a third");
-
-        let value: i64 = conn
-            .query_row("SELECT import_dm3 FROM meter_gas_5min WHERE bucket_start = ?1", [SECONDS_PER_DAY], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(value, 200, "day 1's real value must win, not day 0's stray one");
-
-        drop(conn);
-        fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn write_day_fills_the_previous_days_last_gas_bucket_without_overwriting_it() {
-        let path = fresh_db_path("gas-previous-day");
-        let mut conn = open_aggregates_db(&path).unwrap();
-        let day1_start = SECONDS_PER_DAY;
-        let gas_only = |buckets: Vec<GasMeterBucket>| DayAggregate {
-            power_1min: vec![],
-            power_1day: vec![],
-            meter_electricity_5min: vec![],
-            meter_gas_5min: buckets,
-        };
-
-        // Day 0's own file ends with its 23:50 bucket: the capture closing
-        // 23:55 only arrives after midnight.
-        let day0_last = day1_start - 2 * METER_BUCKET_SECONDS;
-        write_day(
-            &mut conn,
-            0,
-            day1_start,
-            &gas_only(vec![GasMeterBucket { bucket_start: day0_last, import_dm3: 100 }]),
-            false,
+    /// A raw day-file with one telegram per minute in `[start, end)`. `net_w`
+    /// gives its import power, and the registers count the minutes. Gas is
+    /// captured on every 5-minute mark and repeated until the next one.
+    fn day_file(start: i64, end: i64, net_w: impl Fn(i64) -> i64) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
         )
         .unwrap();
+        let mut insert = conn.prepare("INSERT INTO readings (type, timestamp, value) VALUES (?1, ?2, ?3)").unwrap();
+        for timestamp in (start..end).step_by(60) {
+            insert.execute(("P-import", timestamp, net_w(timestamp))).unwrap();
+            insert.execute(("P-export", timestamp, 0)).unwrap();
+            for register in ["E-import-T1", "E-export-T1", "E-import-T2", "E-export-T2"] {
+                insert.execute((register, timestamp, timestamp / 60)).unwrap();
+            }
+            // Taken a few seconds after the mark, so the telegram on the mark
+            // still has the previous one.
+            let capture = (timestamp - 5).div_euclid(METER_BUCKET_SECONDS) * METER_BUCKET_SECONDS + 5;
+            insert.execute(("G-import", capture, capture / 60)).unwrap();
+        }
+        drop(insert);
+        conn
+    }
 
-        // Day 1's file repeats 23:50 (a different value here, only to show
-        // it's ignored), adds the missing 23:55, and its own 00:00.
-        let day1 = gas_only(vec![
-            GasMeterBucket { bucket_start: day0_last, import_dm3: 999 },
-            GasMeterBucket { bucket_start: day1_start - METER_BUCKET_SECONDS, import_dm3: 103 },
-            GasMeterBucket { bucket_start: day1_start, import_dm3: 104 },
-        ]);
-        write_day(&mut conn, day1_start, 2 * SECONDS_PER_DAY, &day1, false).unwrap();
-        write_day(&mut conn, day1_start, 2 * SECONDS_PER_DAY, &day1, false).expect("rerunning stays idempotent");
+    fn empty_aggregates() -> Connection {
+        open_aggregates_db(Path::new(":memory:")).unwrap()
+    }
 
-        // Rewriting day 0 on its own afterwards must keep the 23:55 that only
-        // day 1's file could supply.
-        write_day(
-            &mut conn,
-            0,
-            day1_start,
-            &gas_only(vec![GasMeterBucket { bucket_start: day0_last, import_dm3: 100 }]),
-            false,
-        )
-        .unwrap();
-
-        let rows: Vec<(i64, i64)> = conn
-            .prepare("SELECT bucket_start, import_dm3 FROM meter_gas_5min ORDER BY bucket_start")
+    /// Every row of a table, as text.
+    fn rows(conn: &Connection, table: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1")).unwrap();
+        let columns = stmt.column_count();
+        stmt.query_map([], |row| (0..columns).map(|i| row.get::<_, i64>(i)).collect::<Result<Vec<_>>>())
             .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_>>()
-            .unwrap();
-        assert_eq!(rows, vec![(day0_last, 100), (day1_start - METER_BUCKET_SECONDS, 103), (day1_start, 104)]);
+            .map(|row| format!("{:?}", row.unwrap()))
+            .collect()
+    }
 
-        drop(conn);
-        fs::remove_file(&path).unwrap();
+    fn all_rows(conn: &Connection) -> [Vec<String>; 4] {
+        ["power_1min", "power_1day", "meter_electricity_5min", "meter_gas_5min"].map(|table| rows(conn, table))
     }
 
     #[test]
-    fn distance_outside_range_measures_from_the_nearest_boundary() {
-        let day_start = 0;
-        let day_end = SECONDS_PER_DAY;
+    fn storing_a_day_file_again_changes_nothing() {
+        let start = at("2026-12-10T00:00:00+01:00");
+        let file = day_file(start, start + 86_400, |t| t % 977);
+        let mut conn = empty_aggregates();
 
-        assert_eq!(distance_outside_range(-1, day_start, day_end), 1, "1s before day_start");
-        assert_eq!(distance_outside_range(-3600, day_start, day_end), 3600, "1h before day_start");
-        assert_eq!(distance_outside_range(day_end, day_start, day_end), 0, "exactly at day_end");
-        assert_eq!(distance_outside_range(day_end + 3600, day_start, day_end), 3600, "1h past day_end");
+        store_day_file(&mut conn, &file, false).unwrap();
+        let once = all_rows(&conn);
+        store_day_file(&mut conn, &file, false).unwrap();
+        assert_eq!(all_rows(&conn), once);
     }
 
     #[test]
-    fn write_day_drops_far_out_of_range_gas_bucket_and_would_warn_unlike_the_expected_boundary_lag() {
-        // Not directly assertable (no test logger installed), but this
-        // locks in the *data*-level behaviour that must hold regardless of
-        // whether the "beyond tolerance" branch logs: a gas bucket far
-        // outside the day's range is dropped, exactly like an in-tolerance
-        // one -- the tolerance only controls whether it's also logged.
-        let path = fresh_db_path("gas-tolerance");
-        let mut conn = open_aggregates_db(&path).unwrap();
-
-        let data = DayAggregate {
-            power_1min: vec![],
-            power_1day: vec![],
-            meter_electricity_5min: vec![],
-            meter_gas_5min: vec![
-                GasMeterBucket { bucket_start: 0, import_dm3: 100 },
-                // Days off, not a boundary-lag case -- must still be dropped.
-                GasMeterBucket { bucket_start: 10 * SECONDS_PER_DAY, import_dm3: 999 },
-            ],
+    fn a_day_is_built_from_its_minutes_between_two_midnights_at_the_meter() {
+        let (start, end) = (at("2026-07-16T00:00:00+02:00"), at("2026-07-17T00:00:00+02:00"));
+        // 820 W in the first and last minute of the day, 9999 W around it.
+        let net_w = |t: i64| match t {
+            t if t < start || t >= end => 9_999,
+            t if t == start || t == end - 60 => 820,
+            _ => 100,
         };
-        write_day(&mut conn, 0, SECONDS_PER_DAY, &data, false).unwrap();
+        let mut conn = empty_aggregates();
+        store_day_file(&mut conn, &day_file(start - 7_200, end + 7_200, net_w), false).unwrap();
 
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM meter_gas_5min", [], |row| row.get(0)).unwrap();
-        assert_eq!(count, 1, "the far-out-of-range bucket must still be dropped, not inserted");
+        // 100 W, plus 2 of the 1440 minutes at 720 W more.
+        assert_eq!(rows(&conn, "power_1day")[1], format!("[{start}, 100, 101, 820]"));
+    }
 
-        drop(conn);
-        fs::remove_file(&path).unwrap();
+    #[test]
+    fn a_gas_capture_with_an_impossible_time_is_dropped() {
+        let start = at("2026-12-10T00:00:00+01:00");
+        let file = day_file(start, start + 3_600, |_| 100);
+        let mut conn = empty_aggregates();
+        store_day_file(&mut conn, &file, false).unwrap();
+        let expected = rows(&conn, "meter_gas_5min");
+        assert_eq!(expected.len(), 13, "one bucket from before the file, then one per 5 minutes");
+
+        for misdated in [at("2000-01-01T00:00:00+01:00"), start - 86_400, start + 86_400] {
+            file.execute("INSERT INTO readings (type, timestamp, value) VALUES ('G-import', ?1, 7)", [misdated])
+                .unwrap();
+        }
+        store_day_file(&mut conn, &file, false).unwrap();
+        assert_eq!(rows(&conn, "meter_gas_5min"), expected);
     }
 
     #[test]

@@ -1,10 +1,10 @@
 use crate::period::{MeterResolution, Resolution};
+use chrono::NaiveDate;
 use p1_logger::aggregate::{ElectricityMeterBucket, GasMeterBucket, PowerBucket};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde::Serialize;
 use std::path::Path;
 
-const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3600;
 
 /// A cumulative meter register's buckets for `[start, end)`, plus the
@@ -178,8 +178,7 @@ fn net(import: Option<(i64, i64)>, export: Option<(i64, i64)>) -> Option<i64> {
     }
 }
 
-pub fn current(data_dir: &Path, now: i64) -> rusqlite::Result<CurrentReadings> {
-    let today = now.div_euclid(SECONDS_PER_DAY);
+pub fn current(data_dir: &Path, today: NaiveDate) -> rusqlite::Result<CurrentReadings> {
     let path = p1_logger::db::day_file_path(data_dir, today);
 
     let Some(conn) = open_read_only(&path)? else {
@@ -278,6 +277,7 @@ mod tests {
     #[test]
     fn baseline_bridges_a_gap_before_start() {
         let path = gas_db("baseline-gap");
+        const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
         let two_days_later = 2 * SECONDS_PER_DAY;
         let series = gas(&path, MeterResolution::Hour, two_days_later, two_days_later + SECONDS_PER_DAY).unwrap();
         let baseline = series.baseline.expect("14:55 bucket of day 0 exists");

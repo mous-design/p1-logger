@@ -4,6 +4,7 @@
 
 use crate::aggregate::{self, ElectricityMeterBucket};
 use crate::db;
+use chrono::{DateTime, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction};
 use std::error::Error;
 use std::fs::{self, File};
@@ -22,10 +23,12 @@ struct Migration {
 
 /// In the order they have to run. The net columns go first, because the hourly
 /// migration stores 5-minute buckets: the old columns are NOT NULL, so an
-/// insert without them fails.
-const MIGRATIONS: [Migration; 2] = [
+/// insert without them fails. The days go last, because the hourly migration
+/// can still add minutes.
+const MIGRATIONS: [Migration; 3] = [
     Migration { is_needed: has_net_electricity_columns, apply: drop_net_electricity_columns },
     Migration { is_needed: has_hourly_meter_tables, apply: move_hourly_meter_tables },
+    Migration { is_needed: has_utc_power_days, apply: rebuild_power_days },
 ];
 
 /// Upgrades the database of any older release to the current layout, after
@@ -107,8 +110,7 @@ fn move_hourly_meter_tables(conn: &mut Connection, data_dir: &Path) -> UpgradeRe
     let has_electricity = table_exists(conn, "meter_electricity")?;
     let has_gas = table_exists(conn, "meter_gas")?;
 
-    let mut days: Vec<i64> =
-        db::day_files(data_dir)?.into_iter().map(|(day_start, _)| day_start / SECONDS_PER_DAY).collect();
+    let mut days: Vec<NaiveDate> = db::day_files(data_dir)?.into_iter().map(|(day, _)| day).collect();
     if has_electricity {
         days.extend(uncovered_days(conn, "meter_electricity")?);
     }
@@ -143,25 +145,29 @@ fn uncovered(hourly: &str) -> String {
     )
 }
 
-fn uncovered_days(conn: &Connection, hourly: &str) -> Result<Vec<i64>> {
-    let sql = format!("SELECT DISTINCT bucket_start / {SECONDS_PER_DAY} {}", uncovered(hourly));
-    conn.prepare(&sql)?.query_map([], |row| row.get(0))?.collect()
+/// UTC days: that is what the day-files of those releases covered.
+fn uncovered_days(conn: &Connection, hourly: &str) -> Result<Vec<NaiveDate>> {
+    let sql = format!("SELECT bucket_start {} ORDER BY bucket_start", uncovered(hourly));
+    let utc_date = |bucket_start| {
+        DateTime::from_timestamp(bucket_start, 0).expect("bucket_start in representable range").date_naive()
+    };
+    let mut days: Vec<NaiveDate> =
+        conn.prepare(&sql)?.query_map([], |row| row.get(0).map(utc_date))?.collect::<Result<_>>()?;
+    days.dedup();
+    Ok(days)
 }
 
 /// A day that can't be read is logged and left for the conversion: its hourly
 /// values are still there, so one bad day-file must not block the upgrade.
-fn aggregate_raw_day(conn: &mut Connection, data_dir: &Path, day: i64) {
+fn aggregate_raw_day(conn: &mut Connection, data_dir: &Path, day: NaiveDate) {
     // The archive first: if a day has both, the other file only holds late
     // readings.
     let candidates = [db::processed_dir(data_dir), data_dir.to_path_buf()].map(|dir| db::day_file_path(&dir, day));
     let Some(path) = candidates.into_iter().find(|path| path.exists()) else {
         return;
     };
-    let day_start = day * SECONDS_PER_DAY;
     // Quiet: a day's anomalies are logged once, when it is archived.
-    let result = Connection::open(&path)
-        .and_then(|raw_conn| aggregate::compute_day(&raw_conn, true))
-        .and_then(|data| aggregate::write_day(conn, day_start, day_start + SECONDS_PER_DAY, &data, true));
+    let result = Connection::open(&path).and_then(|raw_conn| aggregate::store_day_file(conn, &raw_conn, true));
     match result {
         Ok(()) => log::info!("upgrade: aggregated {} again per 5 minutes", path.display()),
         Err(err) => log::error!("upgrade: failed to aggregate {}, using its hourly values: {err}", path.display()),
@@ -287,6 +293,28 @@ fn convert_gas(tx: &Transaction) -> Result<()> {
     if converted > 0 {
         log::info!("upgrade: converted {converted} hours of gas, one value per hour");
     }
+    Ok(())
+}
+
+/// Midnight UTC is 01:00 or 02:00 at the meter, so never the start of a day
+/// there.
+fn has_utc_power_days(conn: &Connection) -> Result<bool> {
+    conn.prepare("SELECT 1 FROM power_1day WHERE bucket_start % ?1 = 0")?.exists([SECONDS_PER_DAY])
+}
+
+/// Up to 0.4.0 `power_1day` held UTC days instead of days at the meter.
+/// `power_1min` goes back just as far, also for days whose raw day-file is
+/// already pruned.
+fn rebuild_power_days(conn: &mut Connection, _data_dir: &Path) -> UpgradeResult {
+    let tx = conn.transaction()?;
+    let minutes: Vec<i64> = tx
+        .prepare("SELECT bucket_start FROM power_1min ORDER BY bucket_start")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_>>()?;
+    tx.execute("DELETE FROM power_1day", [])?;
+    aggregate::rebuild_power_days(&tx, minutes.into_iter())?;
+    tx.commit()?;
+    log::info!("upgrade: rebuilt the daily power per day at the meter instead of per UTC day");
     Ok(())
 }
 
@@ -535,12 +563,12 @@ mod tests {
         let processed_dir = db::processed_dir(&dir);
         fs::create_dir(&processed_dir).unwrap();
         write_day_file(&processed_dir, &[(0, 7, 2), (300, 307, 2)]);
-        fs::write(db::day_file_path(&processed_dir, 1), b"not a database").unwrap();
+        fs::write(processed_dir.join("1970-01-02.sqlite3"), b"not a database").unwrap();
 
         run(&mut conn, &dir).unwrap();
         assert_eq!(t1_rows(&conn), vec![(0, 7, 2), (300, 307, 2), (SECONDS_PER_DAY + 3_300, 9, 0)]);
         assert_old_tables_gone(&conn);
-        assert!(db::day_file_path(&processed_dir, 0).exists(), "the archive itself stays where it is");
+        assert!(processed_dir.join("1970-01-01.sqlite3").exists(), "the archive itself stays where it is");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

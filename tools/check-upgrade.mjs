@@ -25,6 +25,7 @@ const YESTERDAY = TODAY - SECONDS_PER_DAY;
 // The days the old release has aggregated before the upgrade. Yesterday and
 // today are still waiting then.
 const FIRST_DAY = TODAY - 3 * SECONDS_PER_DAY;
+// The day-files here cover UTC days, like those of the releases up to 0.4.0.
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -100,6 +101,10 @@ const layout = (tables) => Object.entries(tables).map(([name, { columns }]) => [
 const completedDays = (tables) =>
   Object.values(tables).map(({ rows }) => rows.filter((row) => row.bucket_start < TODAY));
 
+/** Up to 0.4.0 the daily power was per UTC day. At the meter a day never starts
+ * at midnight UTC. */
+const hasUtcPowerDays = (tables) => tables.power_1day.rows.some((row) => row.bucket_start % SECONDS_PER_DAY === 0);
+
 const REGISTERS = ["import_t1_wh", "export_t1_wh", "import_t2_wh", "export_t2_wh"];
 
 /** History without day-files can have fewer buckets than `expected`, but none
@@ -158,6 +163,7 @@ function checkRelease(tag, workDir, dayFiles, expected) {
 
     aggregate(NEW_BINARY, dataDir);
     const upgraded = readDatabase(database, { withEmpty: true });
+    check(!hasUtcPowerDays(upgraded), "the daily power is still per UTC day");
     check(same(layout(upgraded), layout(expected)), `layout is ${JSON.stringify(layout(upgraded))}`);
     if (pruned) checkPrunedHistory(upgraded, expected);
     else check(same(upgraded, expected), "the upgraded history differs from the day-files");
@@ -167,7 +173,7 @@ function checkRelease(tag, workDir, dayFiles, expected) {
     check(same(completedDays(again), completedDays(upgraded)), "a second run changed completed days");
 
     const backups = readdirSync(dataDir).filter((file) => file.startsWith("aggregates-before-"));
-    const outdated = !same(layout(original), layout(expected));
+    const outdated = hasUtcPowerDays(original) || !same(layout(original), layout(expected));
     check(backups.length === (outdated ? 1 : 0), `found ${backups.length} backups`);
     if (outdated) {
       // The steps under "Upgrading" in README.md.

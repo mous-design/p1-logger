@@ -1,5 +1,6 @@
 pub mod aggregate;
 pub mod args;
+pub mod calendar;
 pub mod db;
 pub mod io_source;
 pub mod logging;

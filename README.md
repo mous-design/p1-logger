@@ -2,7 +2,7 @@
 
 A Rust daemon that reads a Dutch/Benelux smart meter's P1 port (DSMR5) over
 UART on a Raspberry Pi, validates and parses the telegrams, and logs them to
-SQLite — one file per UTC calendar day. Built to run unattended for months:
+SQLite — one file per calendar day. Built to run unattended for months:
 crash-safe writes (WAL), a read loop that never blocks on disk I/O, and
 graceful handling of the line noise a real P1 cable might pick up.
 
@@ -50,6 +50,8 @@ project is the minimal end of that spectrum:
   small state machine (`AwaitingFirstHeader` / `Accumulating` / `AfterFooter`)
   distinguishes ordinary line noise from things that should never happen
   (data sitting in the gap between a footer and the next header).
+- `src/calendar.rs` — which day a moment falls in and when a day starts, in the
+  meter's local time. Shared by all three programs.
 - `src/db.rs` — one SQLite file per day, WAL mode, batched inserts.
 - `src/io_source.rs` — opens a path as a live serial port if it's a character
   device, or reads it as a plain file otherwise. Lets the exact same binary
@@ -66,8 +68,8 @@ project is the minimal end of that spectrum:
   channel (so a slow SD card can never stall the UART read), and dispatches
   `TelegramEvent`s.
 - `src/bin/p1-aggregate/` — `p1-aggregate`: scans `data/` for day-files,
-  computes and writes that day's aggregates in one transaction (idempotent:
-  delete then insert, so a re-run or a mid-run crash never needs special
+  computes and writes a file's aggregates in one transaction (idempotent:
+  every bucket is replaced, so a re-run or a mid-run crash never needs special
   handling), and archives the raw file to `data/processed/` once it's a
   completed (non-today) day. Moving archived files back into `data/` makes
   the next run re-aggregate them — the backfill path after a schema change.
@@ -109,7 +111,7 @@ More detail:
                                #   units + the cron.d template to the Pi
 ./run view-log <type> [-f]     # journalctl on the Pi: p1-logger, p1-web or p1-aggregate
 ./run pi-sql <query> [<day>]   # read-only SQL on the Pi: the aggregates, or the raw
-                               #   day-file of <day> (UTC, YYYY-MM-DD)
+                               #   day-file of <day> (YYYY-MM-DD)
 ./run screenshots [<dir>]      # retake the images above from simulated data
                                #   (macOS, needs Google Chrome), or write more views
                                #   and their text to <dir>, to compare versions
@@ -367,6 +369,13 @@ out of the box; it never overwrites it after that. Add your tariffs there
 and restart `p1-web`. The dashboard is then at `http://<pi>:8080/`.
 
 ## Upgrading
+
+### To 0.5.0
+
+Days now start at midnight at the meter instead of midnight UTC: restart
+`p1-logger` and `p1-web` right after deploying, the first `p1-aggregate` run
+does the rest. `p1-aggregate` now accepts a raw file whatever stretch of time it
+covers, so existing files stay as they are.
 
 ### To 0.4.0
 

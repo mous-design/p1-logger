@@ -39,11 +39,11 @@ One value from one telegram with its type and timestamp, whether power or a regi
 _Avoid_: Measurement, sample, record
 
 **Day-file**:
-The raw readings of one UTC calendar day.
+The raw readings of one calendar day in the meter's local time.
 _Avoid_: Raw database, log file
 
 **Bucket**:
-A fixed-length, UTC-aligned time window that readings are summarised into, named by its start.
+A time window that readings are summarised into, named by its start: one minute, five minutes, an hour, or a calendar day in the meter's local time.
 _Avoid_: Interval, slot
 
 **Net power**:

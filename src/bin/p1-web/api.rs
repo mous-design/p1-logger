@@ -1,10 +1,11 @@
 use crate::config::TariffPeriod;
-use crate::period::{Calendar, Period, PeriodBounds};
+use crate::period::{Period, PeriodBounds};
 use crate::queries;
 use p1_logger::aggregate::{ElectricityMeterBucket, GasMeterBucket, PowerBucket};
+use p1_logger::calendar::Calendar;
 use serde::Serialize;
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tiny_http::{Header, Response};
 
 #[derive(Serialize)]
@@ -81,7 +82,7 @@ pub struct AppState {
 pub fn handle(state: &AppState, path: &str, query: &str) -> Option<Response<Cursor<Vec<u8>>>> {
     let mut segments = path.trim_start_matches('/').split('/');
     match (segments.next(), segments.next(), segments.next(), segments.next()) {
-        (Some("api"), Some("current"), None, None) => Some(handle_current(&state.data_dir)),
+        (Some("api"), Some("current"), None, None) => Some(handle_current(state)),
         (Some("api"), Some("series"), Some(metric), None) => Some(handle_series(state, metric, query)),
         (Some("api"), Some("tariffs"), None, None) => {
             Some(json_response(TariffsResponse { tariffs: state.tariffs.as_deref() }))
@@ -99,7 +100,7 @@ fn get_series_params(calendar: &Calendar, query: &str) -> Result<(Period, Period
     let Some(anchor) = params.get("anchor").and_then(|s| s.parse::<i64>().ok()) else {
         return Err("missing or non-numeric anchor");
     };
-    let Some(bounds) = calendar.bounds(period, anchor, now()) else {
+    let Some(bounds) = period.bounds(calendar, anchor, now()) else {
         return Err("anchor out of range");
     };
     Ok((period, bounds))
@@ -167,8 +168,8 @@ fn gas_point(b: GasMeterBucket) -> GasPoint {
     GasPoint { t: b.bucket_start, import_dm3: b.import_dm3 }
 }
 
-fn handle_current(data_dir: &Path) -> Response<Cursor<Vec<u8>>> {
-    match queries::current(data_dir, now()) {
+fn handle_current(state: &AppState) -> Response<Cursor<Vec<u8>>> {
+    match queries::current(&state.data_dir, state.calendar.date_of(now())) {
         Ok(readings) => json_response(readings),
         Err(err) => {
             log::error!("current query failed: {err}");
