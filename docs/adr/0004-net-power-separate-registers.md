@@ -4,4 +4,4 @@ Power aggregates hold one signed value, import minus export, so positive means t
 
 ## Consequences
 
-- The meter occasionally reports import and export power at the same time. Netting hides this in the aggregates; the raw day-files keep both values.
+- The meter occasionally reports import and export power at the same time. Netting hides this in the aggregates; the raw files keep both values.

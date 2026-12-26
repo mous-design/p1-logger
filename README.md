@@ -9,7 +9,7 @@ graceful handling of the line noise a real P1 cable might pick up.
 A second binary, `p1-aggregate`, runs hourly via cron: it turns the raw
 per-second readings into per-minute/per-day power aggregates and 5-minute
 meter-reading snapshots (`data/aggregates.sqlite3`), then archives the raw
-day-files it's fully processed.
+files it's fully processed.
 
 A third, `p1-web`, serves a small web dashboard over the LAN: a React
 frontend embedded into the binary at compile time, plus a JSON API reading
@@ -67,7 +67,7 @@ project is the minimal end of that spectrum:
   logging, spawns a writer thread connected to the reader via an unbounded
   channel (so a slow SD card can never stall the UART read), and dispatches
   `TelegramEvent`s.
-- `src/bin/p1-aggregate/` — `p1-aggregate`: scans `data/` for day-files,
+- `src/bin/p1-aggregate/` — `p1-aggregate`: scans `data/` for raw files,
   computes and writes a file's aggregates in one transaction (idempotent:
   every bucket is replaced, so a re-run or a mid-run crash never needs special
   handling), and archives the raw file to `data/processed/` once it's a
@@ -111,7 +111,7 @@ More detail:
                                #   units + the cron.d template to the Pi
 ./run view-log <type> [-f]     # journalctl on the Pi: p1-logger, p1-web or p1-aggregate
 ./run pi-sql <query> [<day>]   # read-only SQL on the Pi: the aggregates, or the raw
-                               #   day-file of <day> (YYYY-MM-DD)
+                               #   file of <day> (YYYY-MM-DD)
 ./run screenshots [<dir>]      # retake the images above from simulated data
                                #   (macOS, needs Google Chrome), or write more views
                                #   and their text to <dir>, to compare versions
@@ -157,14 +157,14 @@ p1-logger <serial-device-or-file> --data-dir <dir> [--bad-telegram-dir <dir>] [-
 p1-aggregate --data-dir <dir> [--retention-days <n>] [-l] [-q]
 ```
 
-- `--data-dir` — required, same directory `p1-logger` writes its day-files
-  into. `p1-aggregate` scans it for day-files, folds each completed day into
+- `--data-dir` — required, same directory `p1-logger` writes its raw files
+  into. `p1-aggregate` scans it for raw files, folds each completed day into
   `aggregates.sqlite3`, then moves the raw file into `<dir>/processed/`.
   Meant to run hourly via cron (see below) — re-running it is cheap and
   idempotent, so there's no harm running it more often than a day actually
   closes.
 - `--retention-days` — optional; if set, every run also deletes archived
-  raw day-files in `<dir>/processed/` older than this many days. The raw
+  raw files in `<dir>/processed/` older than this many days. The raw
   per-second data runs ~56MB/day, so left unbounded it eventually fills the
   Pi's SD card; `aggregates.sqlite3` itself stays tiny (tens of MB/year)
   and is never touched by this. Left unset, nothing is ever pruned. Set via
@@ -180,7 +180,7 @@ p1-web --data-dir <dir> [--bind <addr>] [--config <file>] [-l] [-q]
 ```
 
 - `--data-dir` — required, the same directory: `p1-web` reads
-  `aggregates.sqlite3` for the charts, and today's raw day-file for the live
+  `aggregates.sqlite3` for the charts, and today's raw file for the live
   meter readings.
 - `--bind` — listen address, default `127.0.0.1:8080` (never exposed to the
   network by accident). The systemd unit passes `0.0.0.0:8080`. There's no
@@ -393,7 +393,7 @@ back to the old version instead:
 1. Stop `p1-web`, pause the cron job and install the old version.
 2. Delete `aggregates.sqlite3`, with its `-wal` and `-shm` files if they are
    there, and rename the backup to `aggregates.sqlite3`.
-3. The backup misses everything since the upgrade. Move the day-files in
+3. The backup misses everything since the upgrade. Move the raw files in
    `processed/` from the day before the upgrade onwards back to the data
    directory, so that they are aggregated again.
 4. Start `p1-web` and the cron job again.
@@ -403,12 +403,12 @@ back to the old version instead:
 Electricity and gas are now stored per five minutes instead of per hour. The
 first `p1-aggregate` run (hourly, via cron) upgrades the existing history by
 itself; until then the electricity and gas charts can't be shown. That run can
-take a while, because it reads every archived day-file again.
+take a while, because it reads every archived raw file again.
 
-- Days whose raw day-file is still in `processed/` get full five-minute detail.
-- Days whose day-file is already pruned keep one value per hour.
+- Days whose raw file is still in `processed/` get full five-minute detail.
+- Days whose raw file is already pruned keep one value per hour.
 - Hours recorded with 0.1.0 have no separate import and export registers. If
-  their day-file is gone too, `p1-aggregate` estimates them from the net usage
+  their raw file is gone too, `p1-aggregate` estimates them from the net usage
   and logs a warning. The net values are exact, but an hour with both import
   and export only counts the difference, so the costs of those days are an
   approximation.

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// which the clocks change gives a file of 23 or 25 hours; the timestamps in
 /// it are UTC, so no hour is lost or doubled.
 ///
-/// Pruning old day-files and building aggregates is out of scope here by
+/// Pruning old raw files and building aggregates is out of scope here by
 /// design: that's `p1-aggregate`'s job, not the writer's.
 pub struct RawStore {
     dir: PathBuf,
@@ -26,7 +26,7 @@ impl RawStore {
     /// Filed by the telegram's own timestamp (not a record's), since
     /// OBIS-code order isn't spec-guaranteed and the gas reading can carry
     /// a slightly different timestamp of its own -- so right around
-    /// midnight, a gas record may land in the "wrong" day-file by a few
+    /// midnight, a gas record may land in the "wrong" raw file by a few
     /// seconds. Accepted trade-off: splitting a telegram across two day
     /// connections to avoid that would break the single-transaction
     /// guarantee for a once-a-day, few-second edge case.
@@ -41,7 +41,7 @@ impl RawStore {
             None => false,
         };
         if !is_correct_day_open {
-            self.open = Some((day, open_day_file(&self.dir, day)?));
+            self.open = Some((day, open_raw_file(&self.dir, day)?));
         }
         let (_, conn) = self.open.as_mut().unwrap();
 
@@ -60,8 +60,8 @@ fn insert_records(conn: &mut Connection, records: &[Record]) -> rusqlite::Result
     tx.commit()
 }
 
-fn open_day_file(dir: &Path, day: NaiveDate) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(day_file_path(dir, day))?;
+fn open_raw_file(dir: &Path, day: NaiveDate) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(raw_file_path(dir, day))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // WAL's own default sync setting is safe under crashes/power loss
     // without fsync-ing on every single commit -- SQLite's default of
@@ -80,44 +80,44 @@ fn open_day_file(dir: &Path, day: NaiveDate) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-/// Where completed day-files are archived.
+/// Where completed raw files are archived.
 pub fn processed_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("processed")
 }
 
-/// Every day-file in `dir` with its date, in no particular order.
-pub fn day_files(dir: &Path) -> std::io::Result<Vec<(NaiveDate, PathBuf)>> {
+/// Every raw file in `dir` with its date, in no particular order.
+pub fn raw_files(dir: &Path) -> std::io::Result<Vec<(NaiveDate, PathBuf)>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if let Some(day) = parse_day_file_name(&path) {
+        if let Some(day) = parse_raw_file_name(&path) {
             files.push((day, path));
         }
     }
     Ok(files)
 }
 
-pub fn day_file_path(dir: &Path, day: NaiveDate) -> PathBuf {
+pub fn raw_file_path(dir: &Path, day: NaiveDate) -> PathBuf {
     dir.join(format!("{}.sqlite3", day.format("%Y-%m-%d")))
 }
 
-/// The reverse of `day_file_path`: reads the date out of a raw day-file's
-/// name. `None` for anything that isn't one of our own day-files (e.g.
+/// The reverse of `raw_file_path`: reads the date out of a raw file's
+/// name. `None` for anything that isn't one of our own raw files (e.g.
 /// `aggregates.sqlite3`), so callers can filter a directory listing with it.
 ///
 /// The date is the local day at the meter.
-pub fn parse_day_file_name(path: &Path) -> Option<NaiveDate> {
+pub fn parse_raw_file_name(path: &Path) -> Option<NaiveDate> {
     // WAL mode leaves `<name>.sqlite3-wal`/`-shm` sidecar files next to the
     // real database. Their `file_stem()` is still the plain date (stem-splitting
     // only looks at the last '.'), so the extension must be checked too --
-    // otherwise those sidecars get scanned in as if they were day-files.
+    // otherwise those sidecars get scanned in as if they were raw files.
     if path.extension().and_then(|ext| ext.to_str()) != Some("sqlite3") {
         return None;
     }
     NaiveDate::parse_from_str(path.file_stem()?.to_str()?, "%Y-%m-%d").ok()
 }
 
-/// Completes a late day-file with the readings of the same day's archive, so
+/// Completes a late raw file with the readings of the same day's archive, so
 /// that it can replace that archive without losing anything. Returns how many
 /// readings the archive didn't have yet.
 ///
@@ -160,27 +160,27 @@ mod tests {
     }
 
     #[test]
-    fn parse_day_file_name_round_trips_with_day_file_path() {
+    fn parse_raw_file_name_round_trips_with_raw_file_path() {
         let dir = Path::new("data");
         let day = "2026-07-12".parse().unwrap();
-        let path = day_file_path(dir, day);
+        let path = raw_file_path(dir, day);
         assert_eq!(path, dir.join("2026-07-12.sqlite3"));
-        assert_eq!(parse_day_file_name(&path), Some(day));
+        assert_eq!(parse_raw_file_name(&path), Some(day));
     }
 
     #[test]
-    fn parse_day_file_name_rejects_non_day_files() {
-        assert_eq!(parse_day_file_name(Path::new("data/aggregates.sqlite3")), None);
+    fn parse_raw_file_name_rejects_non_raw_files() {
+        assert_eq!(parse_raw_file_name(Path::new("data/aggregates.sqlite3")), None);
     }
 
     #[test]
-    fn parse_day_file_name_rejects_wal_and_shm_sidecar_files() {
-        assert_eq!(parse_day_file_name(Path::new("data/2026-07-31.sqlite3-wal")), None);
-        assert_eq!(parse_day_file_name(Path::new("data/2026-07-31.sqlite3-shm")), None);
+    fn parse_raw_file_name_rejects_wal_and_shm_sidecar_files() {
+        assert_eq!(parse_raw_file_name(Path::new("data/2026-07-31.sqlite3-wal")), None);
+        assert_eq!(parse_raw_file_name(Path::new("data/2026-07-31.sqlite3-shm")), None);
     }
 
     #[test]
-    fn inserts_land_in_a_day_file_named_by_date() {
+    fn inserts_land_in_a_raw_file_named_by_date() {
         let dir = std::env::temp_dir().join(format!("p1-logger-db-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 

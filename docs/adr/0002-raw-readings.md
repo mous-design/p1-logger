@@ -9,5 +9,5 @@ Each telegram is inserted in one transaction, because losing a whole telegram is
 ## Consequences
 
 - After a power cut the database is still consistent, but the most recent commits can be lost.
-- Raw data grows by about 56 MB per day. Archived day-files are kept forever unless `--retention-days` is set, and a pruned day can't be re-aggregated.
+- Raw data grows by about 56 MB per day. Archived raw files are kept forever unless `--retention-days` is set, and a pruned day can't be re-aggregated.
 - Archives from 0.4.0 and older still run from 01:00 or 02:00 Dutch time. Aggregation doesn't depend on which stretch of time a file covers, so they need no conversion.

@@ -1,4 +1,4 @@
-//! Turns the raw day-files into the aggregates that `p1-web` shows: power per
+//! Turns the raw files into the aggregates that `p1-web` shows: power per
 //! minute and per day, and the electricity and gas registers per five minutes.
 
 mod args;

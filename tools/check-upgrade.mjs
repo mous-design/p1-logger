@@ -2,8 +2,8 @@
 // that the backup it makes can be restored. Run it with `./run check-upgrade`.
 //
 // Each old database is written by that release's own p1-aggregate, built from
-// its tag, from simulated day-files. The result has to match what this version
-// makes of the same day-files without any history to upgrade.
+// its tag, from simulated raw files. The result has to match what this version
+// makes of the same raw files without any history to upgrade.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
@@ -25,7 +25,7 @@ const YESTERDAY = TODAY - SECONDS_PER_DAY;
 // The days the old release has aggregated before the upgrade. Yesterday and
 // today are still waiting then.
 const FIRST_DAY = TODAY - 3 * SECONDS_PER_DAY;
-// The day-files here cover UTC days, like those of the releases up to 0.4.0.
+// The raw files here cover UTC days, like those of the releases up to 0.4.0.
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -51,12 +51,12 @@ function buildRelease(tag) {
   return binary;
 }
 
-const dayFileName = (day) => `${new Date(day * 1000).toISOString().slice(0, 10)}.sqlite3`;
+const rawFileName = (day) => `${new Date(day * 1000).toISOString().slice(0, 10)}.sqlite3`;
 
 /** Import and export both keep counting, so that swapping any two registers
  * or losing a bucket shows. */
-function writeDayFile(dir, day) {
-  const db = new DatabaseSync(join(dir, dayFileName(day)));
+function writeRawFile(dir, day) {
+  const db = new DatabaseSync(join(dir, rawFileName(day)));
   db.exec("CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL)");
   db.exec("CREATE INDEX idx_readings_type_timestamp ON readings (type, timestamp)");
   const insert = db.prepare("INSERT INTO readings VALUES (?, ?, ?)");
@@ -107,7 +107,7 @@ const hasUtcPowerDays = (tables) => tables.power_1day.rows.some((row) => row.buc
 
 const REGISTERS = ["import_t1_wh", "export_t1_wh", "import_t2_wh", "export_t2_wh"];
 
-/** History without day-files can have fewer buckets than `expected`, but none
+/** History without raw files can have fewer buckets than `expected`, but none
  * may differ. Only net usage is certain for electricity: 0.1.0 didn't store
  * import and export separately, so those are estimates. An estimate can miss
  * usage, but never add any. */
@@ -141,20 +141,20 @@ function checkUsage(rows, expectedByStart) {
   });
 }
 
-function checkRelease(tag, workDir, dayFiles, expected) {
+function checkRelease(tag, workDir, rawFiles, expected) {
   const oldBinary = join(RELEASES_DIR, tag);
-  const addDayFiles = (dir, days) => days.forEach((day) => cpSync(join(dayFiles, dayFileName(day)), join(dir, dayFileName(day))));
+  const addRawFiles = (dir, days) => days.forEach((day) => cpSync(join(rawFiles, rawFileName(day)), join(dir, rawFileName(day))));
 
   for (const pruned of [false, true]) {
     const dataDir = join(workDir, `${tag}${pruned ? "-pruned" : ""}`);
     const database = join(dataDir, "aggregates.sqlite3");
     const processed = join(dataDir, "processed");
     mkdirSync(dataDir);
-    addDayFiles(dataDir, [FIRST_DAY, FIRST_DAY + SECONDS_PER_DAY]);
+    addRawFiles(dataDir, [FIRST_DAY, FIRST_DAY + SECONDS_PER_DAY]);
     aggregate(oldBinary, dataDir);
     const original = readDatabase(database, { withEmpty: false });
     if (pruned) readdirSync(processed).forEach((file) => rmSync(join(processed, file)));
-    addDayFiles(dataDir, [YESTERDAY, TODAY]);
+    addRawFiles(dataDir, [YESTERDAY, TODAY]);
 
     // What the old release makes of it if it is never upgraded.
     const neverUpgraded = `${dataDir}-never-upgraded`;
@@ -166,7 +166,7 @@ function checkRelease(tag, workDir, dayFiles, expected) {
     check(!hasUtcPowerDays(upgraded), "the daily power is still per UTC day");
     check(same(layout(upgraded), layout(expected)), `layout is ${JSON.stringify(layout(upgraded))}`);
     if (pruned) checkPrunedHistory(upgraded, expected);
-    else check(same(upgraded, expected), "the upgraded history differs from the day-files");
+    else check(same(upgraded, expected), "the upgraded history differs from the raw files");
 
     aggregate(NEW_BINARY, dataDir);
     const again = readDatabase(database, { withEmpty: true });
@@ -180,13 +180,13 @@ function checkRelease(tag, workDir, dayFiles, expected) {
       for (const suffix of ["", "-wal", "-shm"]) rmSync(database + suffix, { force: true });
       renameSync(join(dataDir, backups[0]), database);
       check(same(readDatabase(database, { withEmpty: false }), original), "the backup differs from the original");
-      renameSync(join(processed, dayFileName(YESTERDAY)), join(dataDir, dayFileName(YESTERDAY)));
+      renameSync(join(processed, rawFileName(YESTERDAY)), join(dataDir, rawFileName(YESTERDAY)));
       aggregate(oldBinary, dataDir);
       const restored = readDatabase(database, { withEmpty: false });
       const untouched = readDatabase(join(neverUpgraded, "aggregates.sqlite3"), { withEmpty: false });
       check(same(restored, untouched), "going back to the backup loses data");
     }
-    console.log(`${tag}: ok ${pruned ? "without" : "with"} archived day-files${outdated ? ", restored too" : ", nothing to upgrade"}`);
+    console.log(`${tag}: ok ${pruned ? "without" : "with"} archived raw files${outdated ? ", restored too" : ", nothing to upgrade"}`);
   }
 }
 
@@ -198,16 +198,16 @@ function main() {
 
   const workDir = mkdtempSync(join(tmpdir(), "p1-check-upgrade-"));
   try {
-    const dayFiles = join(workDir, "day-files");
-    mkdirSync(dayFiles);
-    for (let day = FIRST_DAY; day <= TODAY; day += SECONDS_PER_DAY) writeDayFile(dayFiles, day);
+    const rawFiles = join(workDir, "raw-files");
+    mkdirSync(rawFiles);
+    for (let day = FIRST_DAY; day <= TODAY; day += SECONDS_PER_DAY) writeRawFile(rawFiles, day);
 
     const fresh = join(workDir, "fresh");
-    cpSync(dayFiles, fresh, { recursive: true });
+    cpSync(rawFiles, fresh, { recursive: true });
     aggregate(NEW_BINARY, fresh);
     const expected = readDatabase(join(fresh, "aggregates.sqlite3"), { withEmpty: true });
 
-    for (const tag of tags) checkRelease(tag, workDir, dayFiles, expected);
+    for (const tag of tags) checkRelease(tag, workDir, rawFiles, expected);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

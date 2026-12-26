@@ -28,7 +28,7 @@ const VIEWER_TIME_ZONE = "America/New_York";
 
 const METER_TIME_ZONE = JSON.parse(readFileSync("frontend/src/meter.json", "utf8")).timeZone;
 // Swedish dates are written as YYYY-MM-DD.
-const dayFileDate = new Intl.DateTimeFormat("sv-SE", { timeZone: METER_TIME_ZONE });
+const rawFileDate = new Intl.DateTimeFormat("sv-SE", { timeZone: METER_TIME_ZONE });
 
 const STEP_SECONDS = 5;
 const SECONDS_PER_DAY = 86_400;
@@ -70,7 +70,7 @@ function solarW(hour) {
   return 5.6 < hour && hour < 21.8 ? 3300 * Math.sin((Math.PI * (hour - 5.6)) / 16.2) ** 1.7 : 0;
 }
 
-/** Writes raw day-files, the way p1-logger does, for one local day up to
+/** Writes raw files, the way p1-logger does, for one local day up to
  * `untilHour`. Starts an hour early: the first bucket needs a previous
  * reading to count from. */
 function simulateDay(dataDir, midnight, untilHour, random) {
@@ -92,7 +92,7 @@ function simulateDay(dataDir, midnight, untilHour, random) {
     registers[`E-${net > 0 ? "import" : "export"}-${tariff}`] += (Math.abs(net) * STEP_SECONDS) / 3600;
     gas += (sumActive(GAS_USE, hour) * STEP_SECONDS) / 3600;
 
-    const day = dayFileDate.format(t * 1000);
+    const day = rawFileDate.format(t * 1000);
     if (!rowsPerDay.has(day)) rowsPerDay.set(day, []);
     const rows = rowsPerDay.get(day);
     rows.push(["P-import", t, Math.max(net, 0)], ["P-export", t, Math.max(-net, 0)]);

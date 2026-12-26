@@ -5,19 +5,19 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Scans `data_dir` for day-files, computes and writes each completed day's
+/// Scans `data_dir` for raw files, computes and writes each completed day's
 /// aggregates into `aggregates_conn`, archives what it can into
-/// `processed/`, and (if `retention_days` is set) prunes archived day-files
+/// `processed/`, and (if `retention_days` is set) prunes archived raw files
 /// past the retention window.
 pub fn run(data_dir: PathBuf, retention_days: Option<u32>, mut aggregates_conn: Connection) -> ExitCode {
     let today = Calendar::of_meter().today();
     let processed_dir = db::processed_dir(&data_dir);
     std::fs::create_dir_all(&processed_dir).expect("failed to create processed dir");
 
-    let mut day_files = db::day_files(&data_dir).expect("failed to scan data-dir");
-    day_files.sort_unstable();
+    let mut raw_files = db::raw_files(&data_dir).expect("failed to scan data-dir");
+    raw_files.sort_unstable();
 
-    for (day, path) in &day_files {
+    for (day, path) in &raw_files {
         match process_day(&mut aggregates_conn, &processed_dir, today, *day, path) {
             Ok(archived) if archived => log::info!("aggregated and archived {}", path.display()),
             Ok(_) => log::info!("aggregated {} (today, not archived)", path.display()),
@@ -34,7 +34,7 @@ pub fn run(data_dir: PathBuf, retention_days: Option<u32>, mut aggregates_conn: 
     ExitCode::SUCCESS
 }
 
-/// Deletes archived raw day-files older than the retention window. The raw
+/// Deletes archived raw files older than the retention window. The raw
 /// per-second data is ~56MB/day (see docs/adr/0002) -- fine for a while, but not
 /// forever on a Pi's SD card, so this is opt-in via `--retention-days`
 /// rather than an unconditional default. Only ever touches `processed/`:
@@ -56,7 +56,7 @@ fn prune_old_archives(processed_dir: &Path, cutoff: NaiveDate) {
                 continue;
             }
         };
-        let Some(day) = db::parse_day_file_name(&path) else {
+        let Some(day) = db::parse_raw_file_name(&path) else {
             continue;
         };
         if day < cutoff {
@@ -73,7 +73,7 @@ fn prune_old_archives(processed_dir: &Path, cutoff: NaiveDate) {
 /// whether it was archived.
 ///
 /// A completed day can already have an archive, if a telegram for it was
-/// stored after it was archived. The day-file then holds only those late
+/// stored after it was archived. The raw file then holds only those late
 /// readings, so it first takes over the archive's: the aggregates replace
 /// whole buckets, and the rename below replaces the whole archive.
 ///
@@ -90,7 +90,7 @@ fn process_day(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let is_today = day >= today;
 
-    // Deliberately read-write, even though this only reads: the day-files
+    // Deliberately read-write, even though this only reads: the raw files
     // are WAL-mode, and closing the last connection is what checkpoints any
     // leftover -wal content back into the main file and deletes -wal/-shm.
     // The archive step below moves only the main file, so it relies on
@@ -98,12 +98,12 @@ fn process_day(
     // -wal/-shm behind in the data-dir, and archive a file missing whatever
     // that -wal still held.
     let mut raw_conn = Connection::open(path)?;
-    let archive_path = processed_dir.join(path.file_name().ok_or("day-file path has no filename")?);
+    let archive_path = processed_dir.join(path.file_name().ok_or("raw file path has no filename")?);
     if !is_today && archive_path.try_exists()? {
         let new_readings = db::merge_archive_into(&mut raw_conn, &archive_path)?;
         log::warn!("{} was already archived; merged {new_readings} late readings into it", path.display());
     }
-    aggregate::store_day_file(aggregates_conn, &raw_conn, is_today)?;
+    aggregate::store_raw_file(aggregates_conn, &raw_conn, is_today)?;
     drop(raw_conn);
 
     if is_today {
@@ -124,9 +124,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let cutoff = "2026-07-16".parse().unwrap();
-        let old = db::day_file_path(&dir, cutoff - Days::new(1));
-        let at_cutoff = db::day_file_path(&dir, cutoff);
-        let newer = db::day_file_path(&dir, cutoff + Days::new(1));
+        let old = db::raw_file_path(&dir, cutoff - Days::new(1));
+        let at_cutoff = db::raw_file_path(&dir, cutoff);
+        let newer = db::raw_file_path(&dir, cutoff + Days::new(1));
         for path in [&old, &at_cutoff, &newer] {
             std::fs::write(path, b"").unwrap();
         }

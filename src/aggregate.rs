@@ -33,8 +33,8 @@ pub struct GasMeterBucket {
     pub import_dm3: i64,
 }
 
-/// The buckets that the readings of one raw day-file fill.
-struct DayFileBuckets {
+/// The buckets that the readings of one raw file fill.
+struct RawFileBuckets {
     power_1min: Vec<PowerBucket>,
     meter_electricity_5min: Vec<ElectricityMeterBucket>,
     meter_gas_5min: Vec<GasMeterBucket>,
@@ -79,7 +79,7 @@ fn dedup_last_per_timestamp(series: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
 /// unexpected.
 ///
 /// `quiet` suppresses the anomaly warnings below without changing what gets
-/// computed -- see `store_day_file`'s doc comment for why: today's still-growing
+/// computed -- see `store_raw_file`'s doc comment for why: today's still-growing
 /// file gets recomputed hourly, so every anomaly in it (real or just a
 /// symptom of the day being incomplete) would otherwise get logged again
 /// and again, all day, for the exact same underlying cause.
@@ -254,12 +254,12 @@ fn gas_meter_buckets(conn: &Connection) -> Result<Vec<GasMeterBucket>> {
     Ok(buckets.into_iter().map(|(bucket_start, import_dm3)| GasMeterBucket { bucket_start, import_dm3 }).collect())
 }
 
-fn compute_buckets(raw_conn: &Connection, quiet: bool) -> Result<DayFileBuckets> {
+fn compute_buckets(raw_conn: &Connection, quiet: bool) -> Result<RawFileBuckets> {
     let net = net_series_sorted(raw_conn, "P-import", "P-export", quiet)?;
     let meter_electricity_5min = electricity_meter_buckets(raw_conn, quiet)?;
     let mut meter_gas_5min = gas_meter_buckets(raw_conn)?;
     drop_misdated_gas(&mut meter_gas_5min, &meter_electricity_5min, quiet);
-    Ok(DayFileBuckets { power_1min: bucket_power(&net, SECONDS_PER_MINUTE), meter_electricity_5min, meter_gas_5min })
+    Ok(RawFileBuckets { power_1min: bucket_power(&net, SECONDS_PER_MINUTE), meter_electricity_5min, meter_gas_5min })
 }
 
 pub fn open_aggregates_db(path: &Path) -> Result<Connection> {
@@ -296,7 +296,7 @@ pub fn open_aggregates_db(path: &Path) -> Result<Connection> {
 
 /// Gas readings carry their own timestamp (see `db.rs`), which lags behind the
 /// telegram's: the meter captures gas every 5 minutes, and every telegram in
-/// between repeats the last capture. So a day-file's first telegrams still
+/// between repeats the last capture. So a raw file's first telegrams still
 /// carry the 23:55 capture of the day before, closing the 23:50 bucket (see
 /// `gas_bucket_start`) -- 10 minutes before the file's first telegram. 15
 /// minutes covers that, plus one missed capture.
@@ -328,13 +328,13 @@ fn drop_misdated_gas(gas: &mut Vec<GasMeterBucket>, electricity: &[ElectricityMe
     });
 }
 
-/// Aggregates one raw day-file, in a single transaction. It makes no
+/// Aggregates one raw file, in a single transaction. It makes no
 /// difference which stretch of time the file covers: every bucket it fills
 /// replaces the stored one, and then every day at the meter that its minutes
 /// fall in is rebuilt.
 ///
 /// Running it again gives the same result. Nothing has to be deleted first,
-/// because readings are only ever added to a day-file, so a bucket that was
+/// because readings are only ever added to a raw file, so a bucket that was
 /// filled before is filled again.
 ///
 /// Two files can hold the same gas capture, at the end of one and the start of
@@ -346,7 +346,7 @@ fn drop_misdated_gas(gas: &mut Vec<GasMeterBucket>, electricity: &[ElectricityMe
 /// incomplete -- would otherwise get logged on every one of those runs. Pass
 /// `false` for a day's last run, right before it gets archived: that way every
 /// real anomaly still surfaces exactly once.
-pub fn store_day_file(aggregates_conn: &mut Connection, raw_conn: &Connection, quiet: bool) -> Result<()> {
+pub fn store_raw_file(aggregates_conn: &mut Connection, raw_conn: &Connection, quiet: bool) -> Result<()> {
     let buckets = compute_buckets(raw_conn, quiet)?;
     let tx = aggregates_conn.transaction()?;
     write_buckets(&tx, &buckets)?;
@@ -354,7 +354,7 @@ pub fn store_day_file(aggregates_conn: &mut Connection, raw_conn: &Connection, q
     tx.commit()
 }
 
-fn write_buckets(tx: &Transaction, buckets: &DayFileBuckets) -> Result<()> {
+fn write_buckets(tx: &Transaction, buckets: &RawFileBuckets) -> Result<()> {
     let mut power_stmt =
         tx.prepare("INSERT OR REPLACE INTO power_1min (bucket_start, min_w, avg_w, max_w) VALUES (?1, ?2, ?3, ?4)")?;
     for bucket in &buckets.power_1min {
@@ -470,10 +470,10 @@ mod tests {
         chrono::DateTime::parse_from_rfc3339(rfc3339).unwrap().timestamp()
     }
 
-    /// A raw day-file with one telegram per minute in `[start, end)`. `net_w`
+    /// A raw file with one telegram per minute in `[start, end)`. `net_w`
     /// gives its import power, and the registers count the minutes. Gas is
     /// captured on every 5-minute mark and repeated until the next one.
-    fn day_file(start: i64, end: i64, net_w: impl Fn(i64) -> i64) -> Connection {
+    fn raw_file(start: i64, end: i64, net_w: impl Fn(i64) -> i64) -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE readings (type TEXT NOT NULL, timestamp INTEGER NOT NULL, value INTEGER NOT NULL);",
@@ -514,14 +514,14 @@ mod tests {
     }
 
     #[test]
-    fn storing_a_day_file_again_changes_nothing() {
+    fn storing_a_raw_file_again_changes_nothing() {
         let start = at("2026-12-10T00:00:00+01:00");
-        let file = day_file(start, start + 86_400, |t| t % 977);
+        let file = raw_file(start, start + 86_400, |t| t % 977);
         let mut conn = empty_aggregates();
 
-        store_day_file(&mut conn, &file, false).unwrap();
+        store_raw_file(&mut conn, &file, false).unwrap();
         let once = all_rows(&conn);
-        store_day_file(&mut conn, &file, false).unwrap();
+        store_raw_file(&mut conn, &file, false).unwrap();
         assert_eq!(all_rows(&conn), once);
     }
 
@@ -535,7 +535,7 @@ mod tests {
             _ => 100,
         };
         let mut conn = empty_aggregates();
-        store_day_file(&mut conn, &day_file(start - 7_200, end + 7_200, net_w), false).unwrap();
+        store_raw_file(&mut conn, &raw_file(start - 7_200, end + 7_200, net_w), false).unwrap();
 
         // 100 W, plus 2 of the 1440 minutes at 720 W more.
         assert_eq!(rows(&conn, "power_1day")[1], format!("[{start}, 100, 101, 820]"));
@@ -544,9 +544,9 @@ mod tests {
     #[test]
     fn a_gas_capture_with_an_impossible_time_is_dropped() {
         let start = at("2026-12-10T00:00:00+01:00");
-        let file = day_file(start, start + 3_600, |_| 100);
+        let file = raw_file(start, start + 3_600, |_| 100);
         let mut conn = empty_aggregates();
-        store_day_file(&mut conn, &file, false).unwrap();
+        store_raw_file(&mut conn, &file, false).unwrap();
         let expected = rows(&conn, "meter_gas_5min");
         assert_eq!(expected.len(), 13, "one bucket from before the file, then one per 5 minutes");
 
@@ -554,7 +554,7 @@ mod tests {
             file.execute("INSERT INTO readings (type, timestamp, value) VALUES ('G-import', ?1, 7)", [misdated])
                 .unwrap();
         }
-        store_day_file(&mut conn, &file, false).unwrap();
+        store_raw_file(&mut conn, &file, false).unwrap();
         assert_eq!(rows(&conn, "meter_gas_5min"), expected);
     }
 

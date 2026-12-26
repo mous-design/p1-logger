@@ -25,7 +25,7 @@ function Stat({ label, value, color }: { label: string; value: string; color?: s
   );
 }
 
-/** Live numbers, not a chart -- polls `/api/current` (today's raw day-file,
+/** Live numbers, not a chart -- polls `/api/current` (today's raw file,
  * see queries.rs) every few seconds. The literal tellerstanden as they'd
  * read on the physical meter (T1/T2 import and export, unrelated to each
  * other -- no netting here, unlike the Elektra chart's delta view), plus

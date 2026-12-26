@@ -5,4 +5,4 @@
 ## Consequences
 
 - Charts can lag the meter by about an hour, because `p1-aggregate` runs hourly.
-- The live readings tile avoids that lag by reading today's raw day-file, also read-only.
+- The live readings tile avoids that lag by reading today's raw file, also read-only.

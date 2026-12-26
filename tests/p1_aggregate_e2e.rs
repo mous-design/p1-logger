@@ -51,9 +51,9 @@ fn aggregates_and_archives_a_completed_day() {
     let output = run_p1_aggregate(&["--data-dir", dir.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
 
-    let raw_day_file = db::day_file_path(&dir, LONG_PAST_DAY.parse().unwrap());
-    assert!(!raw_day_file.exists(), "completed day's raw file should have been archived away");
-    let archived = dir.join("processed").join(raw_day_file.file_name().unwrap());
+    let raw_file = db::raw_file_path(&dir, LONG_PAST_DAY.parse().unwrap());
+    assert!(!raw_file.exists(), "completed day's raw file should have been archived away");
+    let archived = dir.join("processed").join(raw_file.file_name().unwrap());
     assert!(archived.exists(), "completed day's raw file should now live in processed/");
 
     let aggregates = Connection::open(dir.join("aggregates.sqlite3")).unwrap();
@@ -115,9 +115,9 @@ fn late_telegram_is_merged_into_the_archived_day() {
     assert!(output.status.success(), "stderr: {stderr}");
     assert!(stderr.contains("already archived"), "a merge must leave a log line, got: {stderr}");
 
-    let day_file = db::day_file_path(&dir, LONG_PAST_DAY.parse().unwrap());
-    assert!(!day_file.exists(), "the late day-file should have been archived away");
-    let archived = Connection::open(dir.join("processed").join(day_file.file_name().unwrap())).unwrap();
+    let raw_file = db::raw_file_path(&dir, LONG_PAST_DAY.parse().unwrap());
+    assert!(!raw_file.exists(), "the late raw file should have been archived away");
+    let archived = Connection::open(dir.join("processed").join(raw_file.file_name().unwrap())).unwrap();
     let count = |kind: &str| -> i64 {
         archived.query_row("SELECT COUNT(*) FROM readings WHERE type = ?1", [kind], |row| row.get(0)).unwrap()
     };
@@ -207,10 +207,10 @@ fn retention_days_never_touches_the_live_data_dir_itself() {
     let dir = fresh_temp_dir("retention-live");
     std::fs::create_dir_all(dir.join("processed")).unwrap();
 
-    // A day-file sitting directly in data-dir (not yet archived) is either
+    // A raw file sitting directly in data-dir (not yet archived) is either
     // today's still-growing file or an unprocessed backlog entry -- either
     // way, retention must never delete it, no matter how old its name is.
-    let unarchived_but_old = db::day_file_path(&dir, LONG_PAST_DAY.parse().unwrap());
+    let unarchived_but_old = db::raw_file_path(&dir, LONG_PAST_DAY.parse().unwrap());
     std::fs::write(&unarchived_but_old, b"not a real sqlite file, but pruning must not even look at this one").unwrap();
 
     // Ensure it isn't picked up as a completed day and archived away either:

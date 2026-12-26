@@ -71,7 +71,7 @@ export interface GasSeries extends PeriodBounds {
 export type Series = PowerSeries | ElectricitySeries | GasSeries;
 
 /** Live snapshot from `/api/current` -- read straight from today's raw
- * day-file, not the aggregates. `power_w` is netted (import minus export);
+ * file, not the aggregates. `power_w` is netted (import minus export);
  * everything else is the raw register value exactly as it'd read on the
  * physical meter -- the "Tellerstanden" widget shows literal tellerstanden,
  * not a computed net. Every field is independently nullable: no data yet

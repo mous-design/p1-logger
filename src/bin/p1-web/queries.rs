@@ -138,12 +138,12 @@ pub fn gas(
 }
 
 /// Live snapshot for the "Tellerstanden" widget -- reads straight from
-/// today's raw day-file (`p1-logger`'s own `readings` table), not the
+/// today's raw file (`p1-logger`'s own `readings` table), not the
 /// aggregates. `power_w` is the one field that's netted (import minus
 /// export) -- everything else is the raw register value exactly as it'd
 /// read on the physical meter, since that's literally what this widget is
 /// for: the actual tellerstanden, not a computed net. Every field is `None`
-/// independently: the day-file might not exist yet (just after a
+/// independently: the raw file might not exist yet (just after a
 /// UTC-midnight rollover, before the first telegram lands), or a given
 /// `type` might simply have no rows yet even though others do. Serialized
 /// as-is for `/api/current` -- its fields already are the JSON contract.
@@ -179,7 +179,7 @@ fn net(import: Option<(i64, i64)>, export: Option<(i64, i64)>) -> Option<i64> {
 }
 
 pub fn current(data_dir: &Path, today: NaiveDate) -> rusqlite::Result<CurrentReadings> {
-    let path = p1_logger::db::day_file_path(data_dir, today);
+    let path = p1_logger::db::raw_file_path(data_dir, today);
 
     let Some(conn) = open_read_only(&path)? else {
         return Ok(CurrentReadings {

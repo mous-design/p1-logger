@@ -1,7 +1,7 @@
 //! Runs the actual compiled `p1-logger` binary end-to-end against a
 //! committed multi-telegram fixture file (not a serial device -- exercises
 //! the same file-source path `./run <file>` uses for manual testing). Reads
-//! the raw day-file it produces and checks the parsed values directly,
+//! the raw file it produces and checks the parsed values directly,
 //! rather than re-deriving this by hand against a scratch file each time.
 
 use rusqlite::Connection;
@@ -37,10 +37,10 @@ fn reads_a_multi_telegram_file_and_writes_every_record() {
         .expect("failed to spawn p1-logger binary");
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
 
-    let day_file = dir.join("2026-01-05.sqlite3");
-    assert!(day_file.exists(), "expected a day-file for 2026-01-05");
+    let raw_file = dir.join("2026-01-05.sqlite3");
+    assert!(raw_file.exists(), "expected a raw file for 2026-01-05");
 
-    let conn = Connection::open(&day_file).unwrap();
+    let conn = Connection::open(&raw_file).unwrap();
     let get = |kind: &str, timestamp: i64| -> i64 {
         conn.query_row("SELECT value FROM readings WHERE type = ?1 AND timestamp = ?2", (kind, timestamp), |row| {
             row.get(0)

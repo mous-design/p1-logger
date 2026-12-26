@@ -38,9 +38,9 @@ _Avoid_: Gas reading, gas update
 One value from one telegram with its type and timestamp, whether power or a register.
 _Avoid_: Measurement, sample, record
 
-**Day-file**:
-The raw readings of one calendar day in the meter's local time.
-_Avoid_: Raw database, log file
+**Raw file**:
+The readings `p1-logger` stored, exactly as the meter sent them. A new one starts at each midnight at the meter.
+_Avoid_: Day-file, raw database, log file
 
 **Bucket**:
 A time window that readings are summarised into, named by its start: one minute, five minutes, an hour, or a calendar day in the meter's local time.

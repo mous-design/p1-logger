@@ -38,7 +38,7 @@ Usage:
                         -f follows (like tail -f), Ctrl-C to stop.
   ./run pi-sql <query> [<day>]
                         Run a read-only SQL query on $PI_HOST: on
-                        aggregates.sqlite3, or on the raw day-file of <day>
+                        aggregates.sqlite3, or on the raw file of <day>
                         (YYYY-MM-DD), archived or not.
   ./run screenshots [<dir>]
                         retake the README images in docs/ from a simulated
