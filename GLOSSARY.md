@@ -39,7 +39,7 @@ One value from one telegram with its type and timestamp, whether power or a regi
 _Avoid_: Measurement, sample, record
 
 **Raw file**:
-The readings `p1-logger` stored, exactly as the meter sent them. A new one starts at each midnight at the meter.
+Readings at the meter's full one-second detail, before any summarising. A new one starts at each midnight at the meter.
 _Avoid_: Day-file, raw database, log file
 
 **Bucket**:
